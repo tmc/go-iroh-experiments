@@ -18,6 +18,33 @@ go run ./cmd/directpath-probe inspect
 The output lists interface addresses and marks IPv4, IPv6, loopback,
 link-local, and Tailscale-style candidates.
 
+## Direct-link inventory and renegotiation
+
+`link-renegotiate` inventories AWDL and Thunderbolt Bridge interfaces. It
+always reports RDMA as `unmeasured`: this experiment deliberately has no RDMA
+data-path backend and therefore does not claim that an RDMA interface can send
+iroh packets.
+
+```sh
+go run ./cmd/link-renegotiate inspect
+go run ./cmd/link-renegotiate simulate
+```
+
+`simulate` is a deterministic control-plane demonstration of automatic
+AWDL-to-Thunderbolt-to-RDMA selection. It is not a hardware proof. For a
+two-host control-plane run, have the peer write an `inspect` result to a file
+and watch it:
+
+```sh
+go run ./cmd/link-renegotiate inspect > peer-inventory.json
+go run ./cmd/link-renegotiate watch -remote peer-inventory.json
+```
+
+`watch` re-inventories the local host and emits a JSON selection only when the
+best mutually available link changes. A real RDMA path should provide an
+`iroh.PacketTransport`, call `Endpoint.RefreshAddr` when its candidates
+change, and separately prove packet exchange.
+
 ## Two-host direct echo
 
 On the receiving host:
