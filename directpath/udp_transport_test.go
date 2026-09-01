@@ -267,6 +267,44 @@ func TestUDPTransportRejectsWrongID(t *testing.T) {
 	}
 }
 
+func TestUDPTransportContinuesAfterDrop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sender := newTestUDPTransport(t)
+	defer sender.Close()
+	receiver := newTestUDPTransport(t)
+	defer receiver.Close()
+	addrs, err := receiver.LocalCustomAddrs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(addrs) != 1 {
+		t.Fatalf("receiver addresses = %v", addrs)
+	}
+	got := make(chan string, 2)
+	go receiver.ServePackets(ctx, func(packet iroh.Packet) bool {
+		defer packet.Free()
+		got <- string(packet.Data)
+		return false
+	})
+	if !sender.SendPacket(addrs[0], nil, []byte("drop")) {
+		t.Fatal("send dropped packet")
+	}
+	if !sender.SendPacket(addrs[0], nil, []byte("later")) {
+		t.Fatal("send later packet")
+	}
+	for _, want := range []string{"drop", "later"} {
+		select {
+		case value := <-got:
+			if value != want {
+				t.Fatalf("packet = %q, want %q", value, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("did not receive %q after drop", want)
+		}
+	}
+}
+
 func TestParseCustomUDPAddr(t *testing.T) {
 	tests := []struct {
 		name string
