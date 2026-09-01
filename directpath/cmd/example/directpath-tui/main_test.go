@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -57,6 +60,48 @@ func TestHasInFlight(t *testing.T) {
 	if !a.hasInFlightLocked() {
 		t.Fatal("hasInFlightLocked = false")
 	}
+}
+
+func TestAutomaticLocalTransfer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := newTestApp(t, ctx, "client")
+	defer client.close()
+	server := newTestApp(t, ctx, "server")
+	defer server.close()
+	client.notePeer(advertisement{Node: "server", Offers: []offer{server.transports[localNetwork].offer}})
+	client.test(ctx, "server", localNetwork)
+	if got := client.peers["server"].status; got != "PASS" {
+		t.Fatalf("client status = %q", got)
+	}
+	for _, dir := range []string{client.config.evidenceDir, server.config.evidenceDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			t.Fatalf("no evidence in %s", dir)
+		}
+	}
+}
+
+func newTestApp(t *testing.T, ctx context.Context, node string) *app {
+	t.Helper()
+	a := &app{
+		config:     config{payload: 1 << 20, evidenceDir: t.TempDir()},
+		node:       node,
+		name:       node,
+		transports: make(map[directpath.LinkKind]*transport),
+		peers:      make(map[string]*peer),
+	}
+	a.addTransport(ctx, localNetwork, net.Interface{Name: "loopback"}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if a.transports[localNetwork] == nil {
+		t.Fatal("local transport was not opened")
+	}
+	if matches, err := filepath.Glob(filepath.Join(a.config.evidenceDir, "directpath-tui-*.json")); err != nil || len(matches) != 0 {
+		t.Fatalf("initial evidence = %v, %v", matches, err)
+	}
+	return a
 }
 
 func TestParseCustomAddress(t *testing.T) {
