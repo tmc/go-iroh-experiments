@@ -33,6 +33,10 @@ type result struct {
 }
 
 func main() {
+	if err := directpath.StartMacApp("DirectPath UDP Probe", "com.tmc.directpath.udpprobe"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := run(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

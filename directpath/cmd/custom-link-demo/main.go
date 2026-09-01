@@ -55,6 +55,10 @@ type record struct {
 }
 
 func main() {
+	if err := directpath.StartMacApp("DirectPath Link Demo", "com.tmc.directpath.linkdemo"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := run(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

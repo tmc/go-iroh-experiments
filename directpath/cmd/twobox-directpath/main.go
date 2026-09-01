@@ -22,6 +22,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/tmc/go-iroh-experiments/directpath"
 	"github.com/tmc/go-iroh/iroh"
 	"github.com/tmc/go-iroh/key"
 	"github.com/tmc/go-iroh/netaddr"
@@ -31,6 +32,9 @@ import (
 const alpn = "twobox-directpath/0"
 
 func main() {
+	if err := directpath.StartMacApp("DirectPath Two Box", "com.tmc.directpath.twobox"); err != nil {
+		log.Fatal(err)
+	}
 	mode := flag.String("mode", "", "server|client")
 	bind := flag.String("bind", "", "concrete bind addr host:port (port 0 = ephemeral)")
 	id := flag.String("id", "", "client: server EndpointID")

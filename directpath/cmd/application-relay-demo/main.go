@@ -16,6 +16,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/tmc/go-iroh-experiments/directpath"
 	"github.com/tmc/go-iroh/iroh"
 	"github.com/tmc/go-iroh/key"
 	"github.com/tmc/go-iroh/netaddr"
@@ -24,6 +25,10 @@ import (
 const alpn = "directpath-application-relay-demo/1"
 
 func main() {
+	if err := directpath.StartMacApp("DirectPath Relay Demo", "com.tmc.directpath.relaydemo"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := run(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

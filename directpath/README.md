@@ -108,6 +108,12 @@ contention in the displayed bandwidth. The screen reports every peer's
 selected custom link, progress, and a rolling throughput estimate. Press `r`
 followed by Enter to start a new run.
 
+On macOS, the network-facing commands start through MacGo before opening any
+socket. MacGo supplies a stable development app identity and Local Network
+usage description, so macOS can associate its permission decision with the
+directpath command rather than an ephemeral `go run` binary. This does not
+change Iroh endpoint identity or add a transport dependency on `tmc/apple`.
+
 ```sh
 go run ./cmd/example/directpath-tui \
   -bytes $((32 << 20)) \
