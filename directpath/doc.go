@@ -5,6 +5,7 @@
 // cmd/twobox-directpath checks direct-path upgrade with relay coordination.
 // UDPTransport is a PacketTransport that binds one chosen interface address,
 // and cmd/custom-link-demo uses it for an authenticated, custom-path-only
-// transfer. It is appropriate for AWDL and Thunderbolt Bridge UDP experiments;
-// it is not an RDMA implementation.
+// transfer. LinkController applies renegotiated inventories to those
+// transports and refreshes endpoint advertisements. It is appropriate for
+// AWDL and Thunderbolt Bridge UDP experiments; it is not an RDMA implementation.
 package directpath

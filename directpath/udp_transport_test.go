@@ -189,6 +189,71 @@ func TestUDPTransportsRefreshAddr(t *testing.T) {
 	}
 }
 
+func TestLinkControllerReconcile(t *testing.T) {
+	ctx := context.Background()
+	awdl := newTestUDPTransport(t)
+	defer awdl.Close()
+	thunderbolt, err := NewUDPTransport(testTransportID+1, Thunderbolt, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer thunderbolt.Close()
+	ep, err := iroh.Bind(ctx,
+		iroh.WithCustomTransport(awdl),
+		iroh.WithCustomTransport(thunderbolt),
+		iroh.WithoutIPTransports(),
+		iroh.WithoutRelayTransports(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ep.Shutdown(ctx)
+
+	watcher := ep.WatchAddr()
+	if _, err := watcher.Updated(ctx); err != nil {
+		t.Fatal(err)
+	}
+	controller := LinkController{
+		Endpoint:   ep,
+		Transports: UDPTransports{AWDL: awdl, Thunderbolt: thunderbolt},
+	}
+	available := func(kind LinkKind) Link {
+		return Link{Kind: kind, Interface: string(kind) + "0", Addresses: []string{"127.0.0.1/8"}, State: Available}
+	}
+	local := Inventory{Links: []Link{available(AWDL), available(Thunderbolt)}}
+	remote := Inventory{Links: []Link{available(AWDL)}}
+	selection, changed, err := controller.Reconcile(local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || selection == nil || selection.Kind != AWDL {
+		t.Fatalf("first Reconcile = %v, %v, %v", selection, changed, err)
+	}
+	got, err := watcher.Updated(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasCustomAddr(got, testTransportID) || hasCustomAddr(got, testTransportID+1) {
+		t.Fatalf("AWDL custom addresses = %v", got.Addrs())
+	}
+
+	remote.Links = append(remote.Links, available(Thunderbolt))
+	selection, changed, err = controller.Reconcile(local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || selection == nil || selection.Kind != Thunderbolt {
+		t.Fatalf("second Reconcile = %v, %v, %v", selection, changed, err)
+	}
+	got, err = watcher.Updated(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasCustomAddr(got, testTransportID) || !hasCustomAddr(got, testTransportID+1) {
+		t.Fatalf("Thunderbolt custom addresses = %v", got.Addrs())
+	}
+}
+
 func TestUDPTransportRejectsWrongID(t *testing.T) {
 	tx := newTestUDPTransport(t)
 	defer tx.Close()

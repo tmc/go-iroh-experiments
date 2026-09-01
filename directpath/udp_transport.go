@@ -240,3 +240,28 @@ func (ts UDPTransports) Apply(selection *Selection) (bool, error) {
 	}
 	return changed, nil
 }
+
+// LinkController applies mutually negotiated link selections to an endpoint's
+// UDP custom transports. The zero value is not ready to use: Transports must
+// contain each link class that can become available.
+type LinkController struct {
+	Endpoint   *iroh.Endpoint
+	Transports UDPTransports
+
+	renegotiator Renegotiator
+}
+
+// Reconcile chooses the best mutually available link and updates custom
+// address advertisements. It calls Endpoint.RefreshAddr after an address-set
+// change. The caller is responsible for exchanging inventories with the peer.
+func (c *LinkController) Reconcile(local, remote Inventory) (*Selection, bool, error) {
+	selection, selectionChanged := c.renegotiator.Reconcile(local, remote)
+	addressesChanged, err := c.Transports.Apply(selection)
+	if err != nil {
+		return selection, false, err
+	}
+	if addressesChanged && c.Endpoint != nil {
+		c.Endpoint.RefreshAddr()
+	}
+	return selection, selectionChanged || addressesChanged, nil
+}

@@ -88,6 +88,13 @@ The loopback integration test is only a custom-transport API proof. It is not
 evidence of an AWDL or Thunderbolt physical route. For a physical run, retain
 the route and interface gates described in the custom-transport specification.
 
+`LinkController` is the programmatic renegotiation hook. Give it the local and
+authenticated peer inventories, an endpoint, and its `UDPTransports`; it
+applies the preferred mutual class and calls `Endpoint.RefreshAddr` when the
+advertised custom address set changes. It deliberately does not exchange
+inventories itself, so applications can retain their own control-plane
+authentication and evidence.
+
 ## Two-host direct echo
 
 On the receiving host:
