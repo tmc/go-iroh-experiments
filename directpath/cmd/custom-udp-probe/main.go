@@ -61,12 +61,13 @@ func listen(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
 	bindText := fs.String("bind", "", "numeric local UDP address host:port")
 	kindText := fs.String("kind", "", "awdl or thunderbolt")
+	interfaceName := fs.String("interface", "", "local network interface for the UDP socket")
 	wildcard := fs.Bool("wildcard-receive", false, "receive through a wildcard UDP socket")
 	timeout := fs.Duration("timeout", time.Minute, "receive timeout")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	tx, kind, err := newTransport(*kindText, *bindText, *wildcard)
+	tx, kind, err := newTransport(*kindText, *bindText, *interfaceName, *wildcard)
 	if err != nil {
 		return err
 	}
@@ -102,13 +103,14 @@ func dial(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("dial", flag.ContinueOnError)
 	bindText := fs.String("bind", "", "numeric local UDP address host:port")
 	kindText := fs.String("kind", "", "awdl or thunderbolt")
+	interfaceName := fs.String("interface", "", "local network interface for the UDP socket")
 	wildcard := fs.Bool("wildcard-receive", false, "receive through a wildcard UDP socket")
 	peerText := fs.String("peer-addr", "", "listener custom address")
 	timeout := fs.Duration("timeout", time.Minute, "round-trip timeout")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	tx, kind, err := newTransport(*kindText, *bindText, *wildcard)
+	tx, kind, err := newTransport(*kindText, *bindText, *interfaceName, *wildcard)
 	if err != nil {
 		return err
 	}
@@ -160,7 +162,7 @@ func receive(ctx context.Context, tx *directpath.UDPTransport, kind directpath.L
 	}
 }
 
-func newTransport(kindText, bindText string, wildcard bool) (*directpath.UDPTransport, directpath.LinkKind, error) {
+func newTransport(kindText, bindText, interfaceName string, wildcard bool) (*directpath.UDPTransport, directpath.LinkKind, error) {
 	if bindText == "" {
 		return nil, "", errors.New("bind is required")
 	}
@@ -173,6 +175,9 @@ func newTransport(kindText, bindText string, wildcard bool) (*directpath.UDPTran
 		return nil, "", err
 	}
 	if wildcard {
+		if interfaceName != "" {
+			return nil, "", errors.New("interface and wildcard-receive cannot be used together")
+		}
 		network := "udp6"
 		wildcardIP := net.IPv6unspecified
 		if bind.IP.To4() != nil {
@@ -190,7 +195,7 @@ func newTransport(kindText, bindText string, wildcard bool) (*directpath.UDPTran
 		}
 		return tx, kind, nil
 	}
-	tx, err := directpath.NewUDPTransport(id, kind, bind)
+	tx, err := directpath.NewUDPTransportOnInterface(id, kind, bind, interfaceName)
 	if err != nil {
 		return nil, "", err
 	}
