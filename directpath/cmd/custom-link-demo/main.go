@@ -116,7 +116,7 @@ func listen(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("bind endpoint: %w", err)
 	}
-	defer ep.Shutdown(context.Background())
+	defer func() { go ep.Shutdown(context.Background()) }()
 	custom, err := endpointCustomAddr(ep.Addr(), id)
 	if err != nil {
 		return err
@@ -202,8 +202,8 @@ func dial(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("bind endpoint: %w", err)
 	}
-	defer ep.Shutdown(context.Background())
-	conn, err := ep.Connect(ctx, netaddr.NewEndpointAddr(peerID).WithAddrs(peerAddr), alpn)
+	defer func() { go ep.Shutdown(context.Background()) }()
+	conn, err := connectWithDeadline(ctx, ep, netaddr.NewEndpointAddr(peerID).WithAddrs(peerAddr), alpn)
 	if err != nil {
 		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("connect custom path: %w", err))
 	}
@@ -247,6 +247,25 @@ func waitHandshake(ctx context.Context, conn *iroh.Conn) error {
 	case <-ctx.Done():
 		conn.CloseWithError(0, "")
 		return ctx.Err()
+	}
+}
+
+func connectWithDeadline(ctx context.Context, ep *iroh.Endpoint, addr netaddr.EndpointAddr, alpn string) (*iroh.Conn, error) {
+	type result struct {
+		conn *iroh.Conn
+		err  error
+	}
+	resultc := make(chan result, 1)
+	go func() {
+		conn, err := ep.Connect(ctx, addr, alpn)
+		resultc <- result{conn: conn, err: err}
+	}()
+	select {
+	case result := <-resultc:
+		return result.conn, result.err
+	case <-ctx.Done():
+		go ep.Shutdown(context.Background())
+		return nil, ctx.Err()
 	}
 }
 
