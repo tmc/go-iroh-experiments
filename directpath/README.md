@@ -96,6 +96,27 @@ inventories itself. `RequestAndApply` and `ReplyAndApply` provide the matching
 run/challenge-bound exchange for an authenticated Iroh stream, rejecting a
 peer that reports a different selected class.
 
+## Local peer TUI
+
+`directpath-tui` is the two-host operator surface for the custom transport
+experiment. Run the same command on each Mac. It uses local multicast only to
+discover public custom-address offers; the resulting Iroh stream remains
+authenticated and disables both ordinary IP and relay endpoint transports.
+The lexically lower process node starts each test and the other end accepts it
+automatically. The screen reports the selected custom link, progress, and a
+rolling throughput estimate. Press `r` followed by Enter to start a new run.
+
+```sh
+go run ./cmd/example/directpath-tui \
+  -bytes $((32 << 20)) \
+  -evidence-dir ~/tmp/directpath-tui
+```
+
+Each completed send and receive writes an immutable JSON record. A `PASS`
+requires the peer's acknowledged byte count and a selected custom path. An
+unavailable or failed path stays visible as such; in particular, the TUI
+reports RDMA as `UNMEASURED` until an RDMA `PacketTransport` is supplied.
+
 ## Two-host direct echo
 
 On the receiving host:
