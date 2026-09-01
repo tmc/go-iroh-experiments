@@ -121,31 +121,72 @@ func TestInventoryControlAppliesTransition(t *testing.T) {
 	defer server.Close()
 	clientTransport := newTestUDPTransport(t)
 	defer clientTransport.Close()
-	serverTransport := newTestUDPTransport(t)
-	defer serverTransport.Close()
-	clientController := &LinkController{Transports: UDPTransports{AWDL: clientTransport}}
-	serverController := &LinkController{Transports: UDPTransports{AWDL: serverTransport}}
-	available := func(address string) Inventory {
-		return Inventory{Links: []Link{{Kind: AWDL, Interface: "awdl0", Addresses: []string{address}, State: Available}}}
-	}
-	serverDone := make(chan error, 1)
-	go func() {
-		_, selection, changed, err := ReplyAndApply(server, serverController, available("fe80::2/64"))
-		if err == nil && (!changed || selection == nil || selection.Kind != AWDL) {
-			err = errors.New("server did not apply AWDL")
-		}
-		serverDone <- err
-	}()
-	selection, changed, err := RequestAndApply(client, clientController, ControlRequest{
-		RunID: "run", Challenge: "challenge", Inventory: available("fe80::1/64"),
-	}, available("fe80::1/64"))
+	clientThunderbolt, err := NewUDPTransport(testTransportID+1, Thunderbolt, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed || selection == nil || selection.Kind != AWDL {
-		t.Fatalf("client transition = %v, %v", selection, changed)
+	defer clientThunderbolt.Close()
+	serverTransport := newTestUDPTransport(t)
+	defer serverTransport.Close()
+	serverThunderbolt, err := NewUDPTransport(testTransportID+1, Thunderbolt, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverThunderbolt.Close()
+	clientController := &LinkController{Transports: UDPTransports{AWDL: clientTransport, Thunderbolt: clientThunderbolt}}
+	serverController := &LinkController{Transports: UDPTransports{AWDL: serverTransport, Thunderbolt: serverThunderbolt}}
+	available := func(address string, kinds ...LinkKind) Inventory {
+		links := make([]Link, 0, len(kinds))
+		for _, kind := range kinds {
+			links = append(links, Link{Kind: kind, Interface: string(kind) + "0", Addresses: []string{address}, State: Available})
+		}
+		return Inventory{Links: links}
+	}
+	serverDone := make(chan error, 1)
+	go func() {
+		for _, test := range []struct {
+			inventory Inventory
+			want      LinkKind
+		}{
+			{available("fe80::2/64", AWDL), AWDL},
+			{available("fe80::2/64", AWDL, Thunderbolt), Thunderbolt},
+		} {
+			_, selection, changed, err := ReplyAndApply(server, serverController, test.inventory)
+			if err != nil {
+				serverDone <- err
+				return
+			}
+			if !changed || selection == nil || selection.Kind != test.want {
+				serverDone <- errors.New("server did not apply expected link")
+				return
+			}
+		}
+		serverDone <- nil
+	}()
+	for _, test := range []struct {
+		inventory Inventory
+		want      LinkKind
+	}{
+		{available("fe80::1/64", AWDL), AWDL},
+		{available("fe80::1/64", AWDL, Thunderbolt), Thunderbolt},
+	} {
+		selection, changed, err := RequestAndApply(client, clientController, ControlRequest{
+			RunID: "run", Challenge: "challenge", Inventory: test.inventory,
+		}, test.inventory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !changed || selection == nil || selection.Kind != test.want {
+			t.Fatalf("client transition = %v, %v", selection, changed)
+		}
 	}
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)
+	}
+	if addrs, _ := clientTransport.LocalCustomAddrs(context.Background()); len(addrs) != 0 {
+		t.Fatalf("AWDL remained advertised: %v", addrs)
+	}
+	if addrs, _ := clientThunderbolt.LocalCustomAddrs(context.Background()); len(addrs) != 1 {
+		t.Fatalf("Thunderbolt addresses = %v", addrs)
 	}
 }
