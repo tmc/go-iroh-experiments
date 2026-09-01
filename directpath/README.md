@@ -80,8 +80,9 @@ go run ./cmd/custom-link-demo dial \
 ```
 
 Use `-kind thunderbolt` with concrete Thunderbolt Bridge addresses for that
-case. A `PASS` requires the received SHA-256 acknowledgement and a selected
-custom path; otherwise the command exits nonzero after recording `FAIL`.
+case. A `PASS` requires a completed authenticated handshake, the received
+SHA-256 acknowledgement, and a selected custom path; otherwise the command
+exits nonzero after recording `FAIL`.
 `-kind rdma` reports `UNMEASURED`, because there is no RDMA PacketTransport.
 
 The loopback integration test is only a custom-transport API proof. It is not
