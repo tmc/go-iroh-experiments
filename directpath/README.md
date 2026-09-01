@@ -50,8 +50,8 @@ change, and separately prove packet exchange.
 `custom-link-demo` moves a fresh 1 MiB payload through an
 `iroh.PacketTransport` while IP and relay endpoint transports are disabled.
 It writes a durable record containing the payload hash, selected custom path,
-and verdict. It uses ordinary UDP bound to the named AWDL or Thunderbolt Bridge
-address; it does not implement RDMA.
+and verdict. On Darwin it binds ordinary UDP to the requested AWDL or
+Thunderbolt Bridge interface at socket creation. It does not implement RDMA.
 
 Until the `custom-transports` branch is available as a published go-iroh
 version, create an ignored local `go.work` that includes this module and that
@@ -63,6 +63,7 @@ directory outside `/tmp`:
 ```sh
 go run ./cmd/custom-link-demo listen \
   -kind awdl \
+  -interface awdl0 \
   -bind '[fe80::1%awdl0]:0' \
   -evidence-dir ~/directpath-evidence/listen
 ```
@@ -73,14 +74,15 @@ dialing host, use those exact values and bind its own address on the same link:
 ```sh
 go run ./cmd/custom-link-demo dial \
   -kind awdl \
+  -interface awdl0 \
   -bind '[fe80::2%awdl0]:0' \
   -peer-id <endpoint_id> \
   -peer-addr <custom_address> \
   -evidence-dir ~/directpath-evidence/dial
 ```
 
-Use `-kind thunderbolt` with concrete Thunderbolt Bridge addresses for that
-case. A `PASS` requires a completed authenticated handshake, the received
+Use `-kind thunderbolt -interface bridge0` with concrete Thunderbolt Bridge
+addresses for that case. A `PASS` requires a completed authenticated handshake, the received
 SHA-256 acknowledgement, and a selected custom path; otherwise the command
 exits nonzero after recording `FAIL`.
 `-kind rdma` reports `UNMEASURED`, because there is no RDMA PacketTransport.
