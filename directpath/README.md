@@ -98,13 +98,15 @@ peer that reports a different selected class.
 
 ## Local peer TUI
 
-`directpath-tui` is the two-host operator surface for the custom transport
-experiment. Run the same command on each Mac. It uses local multicast only to
-discover public custom-address offers; the resulting Iroh stream remains
-authenticated and disables both ordinary IP and relay endpoint transports.
-The lexically lower process node starts each test and the other end accepts it
-automatically. The screen reports the selected custom link, progress, and a
-rolling throughput estimate. Press `r` followed by Enter to start a new run.
+`directpath-tui` is the multi-host operator surface for the custom transport
+experiment. Run the same command on each participating host. It uses local
+multicast only to discover public custom-address offers; the resulting Iroh
+stream remains authenticated and disables both ordinary IP and relay endpoint
+transports. Each unordered peer pair is tested once by its lexically lower
+process node. A host runs one measurement at a time, avoiding accidental
+contention in the displayed bandwidth. The screen reports every peer's
+selected custom link, progress, and a rolling throughput estimate. Press `r`
+followed by Enter to start a new run.
 
 ```sh
 go run ./cmd/example/directpath-tui \
@@ -116,6 +118,21 @@ Each completed send and receive writes an immutable JSON record. A `PASS`
 requires the peer's acknowledged byte count and a selected custom path. An
 unavailable or failed path stays visible as such; in particular, the TUI
 reports RDMA as `UNMEASURED` until an RDMA `PacketTransport` is supplied.
+
+To include an ordinary-LAN peer such as a DGX, pass each host's own concrete
+LAN address with `-local-bind`. `local` is deliberately less preferred than
+Thunderbolt and AWDL, so Mac-to-Mac measurements continue to use their best
+direct link while Mac-to-DGX measurements use the shared LAN.
+
+```sh
+go run ./cmd/example/directpath-tui \
+  -local-bind <this-host-lan-ip>:0 \
+  -evidence-dir ~/tmp/directpath-tui
+```
+
+The DGX is not an AWDL peer, and it remains `RDMA UNMEASURED` unless it and the
+application have a real RDMA `PacketTransport`. The LAN result is a separate
+custom-UDP measurement, not evidence of an RDMA transfer.
 
 ## Two-host direct echo
 

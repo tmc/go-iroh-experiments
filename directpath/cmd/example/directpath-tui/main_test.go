@@ -39,6 +39,26 @@ func TestNotePeerPrefersThunderbolt(t *testing.T) {
 	}
 }
 
+func TestNotePeerFallsBackToLocal(t *testing.T) {
+	a := &app{
+		transports: map[directpath.LinkKind]*transport{
+			localNetwork: {kind: localNetwork},
+		},
+		peers: make(map[string]*peer),
+	}
+	a.notePeer(advertisement{Node: "peer", Offers: []offer{{Kind: localNetwork}}})
+	if got := a.peers["peer"].selected; got != localNetwork {
+		t.Fatalf("selected link = %q, want %q", got, localNetwork)
+	}
+}
+
+func TestHasInFlight(t *testing.T) {
+	a := &app{peers: map[string]*peer{"peer": {inFlight: true}}}
+	if !a.hasInFlightLocked() {
+		t.Fatal("hasInFlightLocked = false")
+	}
+}
+
 func TestParseCustomAddress(t *testing.T) {
 	custom := netaddr.NewCustomAddr(1, []byte("[fe80::1%awdl0]:49500"))
 	got, err := parseCustomAddress(custom)

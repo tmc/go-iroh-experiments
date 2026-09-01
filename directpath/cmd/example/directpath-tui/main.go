@@ -1,7 +1,7 @@
 // Command directpath-tui discovers local direct-path peers and measures
 // custom-transport throughput between copies of itself.
 //
-// Run the command on two Macs connected by AWDL or Thunderbolt. Each copy
+// Run the command on two or more Macs connected by AWDL or Thunderbolt. Each copy
 // advertises its custom Iroh addresses with local multicast, accepts the
 // other end of a test automatically, and displays the selected link and a
 // rolling bandwidth estimate. Discovery is unauthenticated; the test stream
@@ -42,6 +42,7 @@ const (
 	ipv4Group     = "239.192.0.4"
 	ipv6Group     = "ff02::d1a7"
 	refreshPeriod = time.Second
+	localNetwork  = directpath.LinkKind("local")
 )
 
 type config struct {
@@ -49,6 +50,7 @@ type config struct {
 	payload     int64
 	testEvery   time.Duration
 	evidenceDir string
+	localBind   string
 }
 
 type offer struct {
@@ -131,6 +133,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	testEvery := fs.Duration("test-every", 15*time.Second, "minimum time between tests of one peer")
 	duration := fs.Duration("duration", 0, "optional total run time")
 	evidenceDir := fs.String("evidence-dir", defaultEvidenceDir(), "directory for test records")
+	localBind := fs.String("local-bind", "", "optional numeric IPv4 address and port for LAN peers")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -160,7 +163,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return fmt.Errorf("hostname: %w", err)
 	}
 	a := &app{
-		config:     config{port: *port, payload: *payload, testEvery: *testEvery, evidenceDir: *evidenceDir},
+		config:     config{port: *port, payload: *payload, testEvery: *testEvery, evidenceDir: *evidenceDir, localBind: *localBind},
 		node:       node,
 		name:       name,
 		transports: make(map[directpath.LinkKind]*transport),
@@ -220,44 +223,59 @@ func (a *app) openTransports(ctx context.Context) error {
 			a.addError(fmt.Sprintf("%s: %v", link.Kind, err))
 			continue
 		}
-		id := transportID(link.Kind)
-		tx, err := directpath.NewUDPTransport(id, link.Kind, addr)
+		a.addTransport(ctx, link.Kind, iface, addr)
+	}
+	if a.config.localBind != "" {
+		addr, iface, err := localBindAddress(a.config.localBind)
 		if err != nil {
-			a.addError(fmt.Sprintf("%s: %v", link.Kind, err))
-			continue
+			a.addError(fmt.Sprintf("local: %v", err))
+		} else {
+			a.addTransport(ctx, localNetwork, iface, addr)
 		}
-		ep, err := iroh.Bind(ctx,
-			iroh.WithALPNs(alpn),
-			iroh.WithCustomTransport(tx),
-			iroh.WithoutIPTransports(),
-			iroh.WithoutRelayTransports(),
-		)
-		if err != nil {
-			tx.Close()
-			a.addError(fmt.Sprintf("%s endpoint: %v", link.Kind, err))
-			continue
-		}
-		custom, err := customAddress(ep.Addr(), id)
-		if err != nil {
-			ep.Shutdown(context.Background())
-			tx.Close()
-			a.addError(fmt.Sprintf("%s advertisement: %v", link.Kind, err))
-			continue
-		}
-		t := &transport{
-			kind:  link.Kind,
-			iface: iface,
-			tx:    tx,
-			ep:    ep,
-			offer: offer{Kind: link.Kind, Interface: iface.Name, EndpointID: ep.ID().String(), CustomAddress: custom.String()},
-		}
-		a.transports[link.Kind] = t
-		go a.accept(ctx, t)
 	}
 	if len(a.transports) == 0 {
 		return errors.New("no AWDL or Thunderbolt address can host a custom transport")
 	}
 	return nil
+}
+
+func (a *app) addTransport(ctx context.Context, kind directpath.LinkKind, iface net.Interface, addr *net.UDPAddr) {
+	if _, ok := a.transports[kind]; ok {
+		return
+	}
+	id := transportID(kind)
+	tx, err := directpath.NewUDPTransport(id, kind, addr)
+	if err != nil {
+		a.addError(fmt.Sprintf("%s: %v", kind, err))
+		return
+	}
+	ep, err := iroh.Bind(ctx,
+		iroh.WithALPNs(alpn),
+		iroh.WithCustomTransport(tx),
+		iroh.WithoutIPTransports(),
+		iroh.WithoutRelayTransports(),
+	)
+	if err != nil {
+		tx.Close()
+		a.addError(fmt.Sprintf("%s endpoint: %v", kind, err))
+		return
+	}
+	custom, err := customAddress(ep.Addr(), id)
+	if err != nil {
+		ep.Shutdown(context.Background())
+		tx.Close()
+		a.addError(fmt.Sprintf("%s advertisement: %v", kind, err))
+		return
+	}
+	t := &transport{
+		kind:  kind,
+		iface: iface,
+		tx:    tx,
+		ep:    ep,
+		offer: offer{Kind: kind, Interface: iface.Name, EndpointID: ep.ID().String(), CustomAddress: custom.String()},
+	}
+	a.transports[kind] = t
+	go a.accept(ctx, t)
 }
 
 func bindAddress(link directpath.Link) (*net.UDPAddr, net.Interface, error) {
@@ -281,12 +299,46 @@ func bindAddress(link directpath.Link) (*net.UDPAddr, net.Interface, error) {
 	return nil, net.Interface{}, errors.New("interface has no concrete IP address")
 }
 
+func localBindAddress(text string) (*net.UDPAddr, net.Interface, error) {
+	host, portText, err := net.SplitHostPort(text)
+	if err != nil {
+		return nil, net.Interface{}, fmt.Errorf("parse local bind address: %w", err)
+	}
+	port, err := net.LookupPort("udp", portText)
+	if err != nil {
+		return nil, net.Interface{}, fmt.Errorf("parse local bind port: %w", err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil || ip.IsUnspecified() {
+		return nil, net.Interface{}, errors.New("local bind must use a concrete IPv4 address")
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, net.Interface{}, fmt.Errorf("list interfaces: %w", err)
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			candidate, _, err := net.ParseCIDR(addr.String())
+			if err == nil && candidate.Equal(ip) {
+				return &net.UDPAddr{IP: ip, Port: port}, iface, nil
+			}
+		}
+	}
+	return nil, net.Interface{}, errors.New("local bind address is not assigned to an interface")
+}
+
 func transportID(kind directpath.LinkKind) uint64 {
 	switch kind {
 	case directpath.AWDL:
 		return 0x4157444c
 	case directpath.Thunderbolt:
 		return 0x54424f4c54
+	case localNetwork:
+		return 0x4c4f43414c
 	default:
 		return 0
 	}
@@ -476,7 +528,7 @@ func (a *app) notePeer(ad advertisement) {
 }
 
 func (a *app) selectOfferLocked(ad advertisement) directpath.LinkKind {
-	for _, kind := range []directpath.LinkKind{directpath.Thunderbolt, directpath.AWDL} {
+	for _, kind := range []directpath.LinkKind{directpath.Thunderbolt, directpath.AWDL, localNetwork} {
 		if a.transports[kind] == nil {
 			continue
 		}
@@ -491,12 +543,18 @@ func (a *app) selectOfferLocked(ad advertisement) directpath.LinkKind {
 
 func (a *app) maybeStartTests(ctx context.Context) {
 	a.mu.Lock()
-	var starts []struct {
-		node string
-		kind directpath.LinkKind
-	}
 	now := time.Now()
-	for node, p := range a.peers {
+	if a.hasInFlightLocked() {
+		a.mu.Unlock()
+		return
+	}
+	nodes := make([]string, 0, len(a.peers))
+	for node := range a.peers {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+	for _, node := range nodes {
+		p := a.peers[node]
 		if node >= a.node || p.selected == "" || p.inFlight || now.Sub(p.firstSeen) < 2*time.Second || now.Sub(p.lastTest) < a.config.testEvery {
 			continue
 		}
@@ -506,15 +564,21 @@ func (a *app) maybeStartTests(ctx context.Context) {
 		p.bytes = 0
 		p.bytesPerSecond = 0
 		p.status = "testing"
-		starts = append(starts, struct {
-			node string
-			kind directpath.LinkKind
-		}{node, p.selected})
+		kind := p.selected
+		a.mu.Unlock()
+		go a.test(ctx, node, kind)
+		return
 	}
 	a.mu.Unlock()
-	for _, start := range starts {
-		go a.test(ctx, start.node, start.kind)
+}
+
+func (a *app) hasInFlightLocked() bool {
+	for _, p := range a.peers {
+		if p.inFlight {
+			return true
+		}
 	}
+	return false
 }
 
 func (a *app) test(ctx context.Context, node string, kind directpath.LinkKind) {
@@ -740,7 +804,7 @@ func (a *app) render(w io.Writer) {
 	fmt.Fprintf(w, "directpath-tui  host=%s  node=%s  go=%s\n", a.name, a.node, runtime.Version())
 	fmt.Fprintf(w, "Discovery: multicast UDP port %d. Test: authenticated Iroh custom transport; IP and relay disabled.\n\n", a.config.port)
 	fmt.Fprintln(w, "LOCAL LINKS")
-	for _, kind := range []directpath.LinkKind{directpath.RDMA, directpath.Thunderbolt, directpath.AWDL} {
+	for _, kind := range []directpath.LinkKind{directpath.RDMA, directpath.Thunderbolt, directpath.AWDL, localNetwork} {
 		t := a.transports[kind]
 		if t == nil {
 			if kind == directpath.RDMA {
