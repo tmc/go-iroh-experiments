@@ -55,7 +55,34 @@ func NewUDPTransport(id uint64, kind LinkKind, addr *net.UDPAddr) (*UDPTransport
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", network, err)
 	}
-	local, err := customUDPAddr(id, conn.LocalAddr().(*net.UDPAddr))
+	return NewUDPTransportWithSocket(id, kind, conn, conn.LocalAddr().(*net.UDPAddr))
+}
+
+// NewUDPTransportWithSocket constructs a UDP transport using conn and advertises
+// addr. conn must be bound to addr's port. The caller transfers ownership of
+// conn to the returned transport.
+//
+// A caller can bind conn to an unspecified address and supply a concrete addr.
+// This is useful on systems that receive a link-local UDP packet only through a
+// wildcard socket, while routing sends by the concrete peer address.
+func NewUDPTransportWithSocket(id uint64, kind LinkKind, conn *net.UDPConn, addr *net.UDPAddr) (*UDPTransport, error) {
+	if id == 0 {
+		return nil, errors.New("udp transport id is zero")
+	}
+	if kind == "" {
+		return nil, errors.New("udp transport link kind is empty")
+	}
+	if conn == nil {
+		return nil, errors.New("udp transport socket is nil")
+	}
+	if addr == nil || len(addr.IP) == 0 || addr.IP.IsUnspecified() || addr.Port == 0 {
+		return nil, errors.New("udp transport local address is unspecified")
+	}
+	bound, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || bound.Port != addr.Port {
+		return nil, errors.New("udp transport socket port does not match local address")
+	}
+	local, err := customUDPAddr(id, addr)
 	if err != nil {
 		conn.Close()
 		return nil, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -338,6 +339,27 @@ func TestNewUDPTransportRejectsUnspecified(t *testing.T) {
 	_, err := NewUDPTransport(testTransportID, AWDL, &net.UDPAddr{IP: net.IPv4zero})
 	if err == nil {
 		t.Fatalf("NewUDPTransport error = %v, want error", err)
+	}
+}
+
+func TestNewUDPTransportWithSocketAdvertisesConcreteAddress(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	tx, err := NewUDPTransportWithSocket(testTransportID, AWDL, conn, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	defer tx.Close()
+	addrs, err := tx.LocalCustomAddrs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(addrs[0].Data()), net.JoinHostPort("127.0.0.1", strconv.Itoa(port)); got != want {
+		t.Fatalf("advertised address = %q, want %q", got, want)
 	}
 }
 

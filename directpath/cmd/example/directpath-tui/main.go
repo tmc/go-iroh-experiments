@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +52,7 @@ type config struct {
 	testEvery   time.Duration
 	evidenceDir string
 	localBind   string
+	tailscale   []string
 }
 
 type offer struct {
@@ -71,11 +73,12 @@ type advertisement struct {
 }
 
 type transport struct {
-	kind  directpath.LinkKind
-	iface net.Interface
-	tx    *directpath.UDPTransport
-	ep    *iroh.Endpoint
-	offer offer
+	kind      directpath.LinkKind
+	iface     net.Interface
+	tx        *directpath.UDPTransport
+	ep        *iroh.Endpoint
+	offer     offer
+	broadcast net.IP
 }
 
 type peer struct {
@@ -134,6 +137,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	duration := fs.Duration("duration", 0, "optional total run time")
 	evidenceDir := fs.String("evidence-dir", defaultEvidenceDir(), "directory for test records")
 	localBind := fs.String("local-bind", "", "optional numeric IPv4 address and port for LAN peers")
+	tailscalePeers := fs.String("tailscale-peers", "", "comma-separated MagicDNS names or Tailnet IP addresses for discovery")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -149,6 +153,10 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	if *duration < 0 {
 		return errors.New("duration must not be negative")
 	}
+	tailscale, err := splitPeers(*tailscalePeers)
+	if err != nil {
+		return err
+	}
 	if *duration > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, *duration)
@@ -163,7 +171,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return fmt.Errorf("hostname: %w", err)
 	}
 	a := &app{
-		config:     config{port: *port, payload: *payload, testEvery: *testEvery, evidenceDir: *evidenceDir, localBind: *localBind},
+		config:     config{port: *port, payload: *payload, testEvery: *testEvery, evidenceDir: *evidenceDir, localBind: *localBind, tailscale: tailscale},
 		node:       node,
 		name:       name,
 		transports: make(map[directpath.LinkKind]*transport),
@@ -223,14 +231,14 @@ func (a *app) openTransports(ctx context.Context) error {
 			a.addError(fmt.Sprintf("%s: %v", link.Kind, err))
 			continue
 		}
-		a.addTransport(ctx, link.Kind, iface, addr)
+		a.addTransport(ctx, link.Kind, iface, addr, nil)
 	}
 	if a.config.localBind != "" {
-		addr, iface, err := localBindAddress(a.config.localBind)
+		addr, iface, broadcast, err := localBindAddress(a.config.localBind)
 		if err != nil {
 			a.addError(fmt.Sprintf("local: %v", err))
 		} else {
-			a.addTransport(ctx, localNetwork, iface, addr)
+			a.addTransport(ctx, localNetwork, iface, addr, broadcast)
 		}
 	}
 	if len(a.transports) == 0 {
@@ -239,7 +247,7 @@ func (a *app) openTransports(ctx context.Context) error {
 	return nil
 }
 
-func (a *app) addTransport(ctx context.Context, kind directpath.LinkKind, iface net.Interface, addr *net.UDPAddr) {
+func (a *app) addTransport(ctx context.Context, kind directpath.LinkKind, iface net.Interface, addr *net.UDPAddr, broadcast net.IP) {
 	if _, ok := a.transports[kind]; ok {
 		return
 	}
@@ -268,11 +276,12 @@ func (a *app) addTransport(ctx context.Context, kind directpath.LinkKind, iface 
 		return
 	}
 	t := &transport{
-		kind:  kind,
-		iface: iface,
-		tx:    tx,
-		ep:    ep,
-		offer: offer{Kind: kind, Interface: iface.Name, EndpointID: ep.ID().String(), CustomAddress: custom.String()},
+		kind:      kind,
+		iface:     iface,
+		tx:        tx,
+		ep:        ep,
+		offer:     offer{Kind: kind, Interface: iface.Name, EndpointID: ep.ID().String(), CustomAddress: custom.String()},
+		broadcast: broadcast,
 	}
 	a.transports[kind] = t
 	go a.accept(ctx, t)
@@ -299,22 +308,22 @@ func bindAddress(link directpath.Link) (*net.UDPAddr, net.Interface, error) {
 	return nil, net.Interface{}, errors.New("interface has no concrete IP address")
 }
 
-func localBindAddress(text string) (*net.UDPAddr, net.Interface, error) {
+func localBindAddress(text string) (*net.UDPAddr, net.Interface, net.IP, error) {
 	host, portText, err := net.SplitHostPort(text)
 	if err != nil {
-		return nil, net.Interface{}, fmt.Errorf("parse local bind address: %w", err)
+		return nil, net.Interface{}, nil, fmt.Errorf("parse local bind address: %w", err)
 	}
 	port, err := net.LookupPort("udp", portText)
 	if err != nil {
-		return nil, net.Interface{}, fmt.Errorf("parse local bind port: %w", err)
+		return nil, net.Interface{}, nil, fmt.Errorf("parse local bind port: %w", err)
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || ip.To4() == nil || ip.IsUnspecified() {
-		return nil, net.Interface{}, errors.New("local bind must use a concrete IPv4 address")
+		return nil, net.Interface{}, nil, errors.New("local bind must use a concrete IPv4 address")
 	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return nil, net.Interface{}, fmt.Errorf("list interfaces: %w", err)
+		return nil, net.Interface{}, nil, fmt.Errorf("list interfaces: %w", err)
 	}
 	for _, iface := range ifaces {
 		addrs, err := iface.Addrs()
@@ -322,13 +331,29 @@ func localBindAddress(text string) (*net.UDPAddr, net.Interface, error) {
 			continue
 		}
 		for _, addr := range addrs {
-			candidate, _, err := net.ParseCIDR(addr.String())
+			candidate, network, err := net.ParseCIDR(addr.String())
 			if err == nil && candidate.Equal(ip) {
-				return &net.UDPAddr{IP: ip, Port: port}, iface, nil
+				return &net.UDPAddr{IP: ip, Port: port}, iface, directedBroadcast(network), nil
 			}
 		}
 	}
-	return nil, net.Interface{}, errors.New("local bind address is not assigned to an interface")
+	return nil, net.Interface{}, nil, errors.New("local bind address is not assigned to an interface")
+}
+
+func directedBroadcast(network *net.IPNet) net.IP {
+	if network == nil {
+		return nil
+	}
+	ip := network.IP.To4()
+	mask := network.Mask
+	if ip == nil || len(mask) != net.IPv4len {
+		return nil
+	}
+	broadcast := make(net.IP, net.IPv4len)
+	for i := range broadcast {
+		broadcast[i] = ip[i] | ^mask[i]
+	}
+	return broadcast
 }
 
 func transportID(kind directpath.LinkKind) uint64 {
@@ -403,6 +428,11 @@ func (a *app) serve(ctx context.Context, t *transport, conn *iroh.Conn) {
 }
 
 func (a *app) startDiscovery(ctx context.Context) {
+	if local := a.transports[localNetwork]; local != nil {
+		go a.announce(ctx, local)
+		go a.discover(ctx, local)
+		return
+	}
 	for _, t := range a.transports {
 		go a.announce(ctx, t)
 		go a.discover(ctx, t)
@@ -436,14 +466,89 @@ func (a *app) sendAdvertisement(t *transport) error {
 	if err != nil {
 		return err
 	}
-	group := multicastGroup(t.kind, a.config.port, t.iface.Name)
+	localErr := a.sendLocalAdvertisement(t, data)
+	tailscaleErr := a.sendTailscaleAdvertisement(data)
+	return errors.Join(localErr, tailscaleErr)
+}
+
+func (a *app) sendLocalAdvertisement(t *transport, data []byte) error {
 	conn, err := net.ListenUDP(networkFor(t.kind), &net.UDPAddr{IP: t.txLocalIP(), Zone: zoneFor(t)})
 	if err != nil {
 		return fmt.Errorf("open sender: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.WriteToUDP(data, group); err != nil {
+	destination := multicastGroup(t.kind, a.config.port, t.iface.Name)
+	if t.kind == localNetwork {
+		if t.broadcast == nil {
+			return errors.New("local discovery broadcast is unavailable")
+		}
+		if err := enableBroadcast(conn); err != nil {
+			return err
+		}
+		destination = &net.UDPAddr{IP: t.broadcast, Port: a.config.port}
+	}
+	if _, err := conn.WriteToUDP(data, destination); err != nil {
 		return fmt.Errorf("write: %w", err)
+	}
+	return nil
+}
+
+// sendTailscaleAdvertisement sends discovery data over the Tailnet. It does
+// not add a Tailscale address to an endpoint offer, so transfers remain on the
+// selected custom transport.
+func (a *app) sendTailscaleAdvertisement(data []byte) error {
+	for _, peer := range a.config.tailscale {
+		addr, err := net.ResolveUDPAddr("udp", peer)
+		if err != nil {
+			return fmt.Errorf("resolve tailscale peer %q: %w", peer, err)
+		}
+		conn, err := net.DialUDP("udp", nil, addr)
+		if err != nil {
+			return fmt.Errorf("dial tailscale peer %q: %w", peer, err)
+		}
+		_, err = conn.Write(data)
+		closeErr := conn.Close()
+		if err != nil {
+			return fmt.Errorf("write tailscale peer %q: %w", peer, err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close tailscale peer %q: %w", peer, closeErr)
+		}
+	}
+	return nil
+}
+
+func splitPeers(text string) ([]string, error) {
+	if text == "" {
+		return nil, nil
+	}
+	var peers []string
+	for _, peer := range strings.Split(text, ",") {
+		peer = strings.TrimSpace(peer)
+		if peer == "" {
+			return nil, errors.New("tailscale peers contains an empty entry")
+		}
+		if _, _, err := net.SplitHostPort(peer); err != nil {
+			peer = net.JoinHostPort(peer, strconv.Itoa(defaultPort))
+		}
+		peers = append(peers, peer)
+	}
+	return peers, nil
+}
+
+func enableBroadcast(conn *net.UDPConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("access discovery socket: %w", err)
+	}
+	var socketErr error
+	if err := raw.Control(func(fd uintptr) {
+		socketErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
+	}); err != nil {
+		return fmt.Errorf("configure discovery socket: %w", err)
+	}
+	if socketErr != nil {
+		return fmt.Errorf("enable discovery broadcast: %w", socketErr)
 	}
 	return nil
 }
@@ -484,6 +589,10 @@ func networkFor(kind directpath.LinkKind) string {
 }
 
 func (a *app) discover(ctx context.Context, t *transport) {
+	if t.kind == localNetwork {
+		a.discoverBroadcast(ctx)
+		return
+	}
 	group := multicastGroup(t.kind, a.config.port, t.iface.Name)
 	conn, err := net.ListenMulticastUDP(networkFor(t.kind), &t.iface, group)
 	if err != nil {
@@ -495,6 +604,35 @@ func (a *app) discover(ctx context.Context, t *transport) {
 		<-ctx.Done()
 		conn.Close()
 	}()
+	buf := make([]byte, 64<<10)
+	for {
+		n, _, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		var ad advertisement
+		if err := json.Unmarshal(buf[:n], &ad); err != nil || ad.Version != 1 || ad.Node == "" || ad.Node == a.node {
+			continue
+		}
+		a.notePeer(ad)
+	}
+}
+
+func (a *app) discoverBroadcast(ctx context.Context) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: a.config.port})
+	if err != nil {
+		a.addError(fmt.Sprintf("local discovery receive: %v", err))
+		return
+	}
+	defer conn.Close()
+	go func() {
+		<-ctx.Done()
+		conn.Close()
+	}()
+	a.readAdvertisements(conn)
+}
+
+func (a *app) readAdvertisements(conn *net.UDPConn) {
 	buf := make([]byte, 64<<10)
 	for {
 		n, _, err := conn.ReadFromUDP(buf)

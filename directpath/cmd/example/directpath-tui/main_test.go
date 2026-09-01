@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func newTestApp(t *testing.T, ctx context.Context, node string) *app {
 		transports: make(map[directpath.LinkKind]*transport),
 		peers:      make(map[string]*peer),
 	}
-	a.addTransport(ctx, localNetwork, net.Interface{Name: "loopback"}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	a.addTransport(ctx, localNetwork, net.Interface{Name: "loopback"}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, net.IPv4(127, 0, 0, 255))
 	if a.transports[localNetwork] == nil {
 		t.Fatal("local transport was not opened")
 	}
@@ -122,5 +123,31 @@ func TestHumanRate(t *testing.T) {
 	}
 	if got := rate(1024, time.Second); got != 1024 {
 		t.Fatalf("rate = %v, want 1024", got)
+	}
+}
+
+func TestSplitPeers(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want []string
+		ok   bool
+	}{
+		{"empty", "", nil, true},
+		{"magic dns", "peer.tailnet.ts.net", []string{"peer.tailnet.ts.net:49500"}, true},
+		{"port", "100.64.0.1:9000", []string{"100.64.0.1:9000"}, true},
+		{"two peers", "one.ts.net, two.ts.net", []string{"one.ts.net:49500", "two.ts.net:49500"}, true},
+		{"empty peer", "one.ts.net,", nil, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := splitPeers(test.in)
+			if (err == nil) != test.ok {
+				t.Fatalf("splitPeers(%q) error = %v", test.in, err)
+			}
+			if test.ok && !slices.Equal(got, test.want) {
+				t.Fatalf("splitPeers(%q) = %q, want %q", test.in, got, test.want)
+			}
+		})
 	}
 }

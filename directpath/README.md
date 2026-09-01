@@ -130,6 +130,22 @@ go run ./cmd/example/directpath-tui \
   -evidence-dir ~/tmp/directpath-tui
 ```
 
+When multicast or broadcast discovery cannot span the participating networks,
+pass the other hosts' MagicDNS names with `-tailscale-peers`. Tailscale carries
+only the small, unauthenticated discovery advertisements. It is not added to
+the Iroh endpoint address and it is never a throughput-test data path.
+
+```sh
+go run ./cmd/example/directpath-tui \
+  -local-bind <this-host-lan-ip>:0 \
+  -tailscale-peers macbook-pro-m3.basilisk-royal.ts.net,spark-31db.basilisk-royal.ts.net \
+  -evidence-dir ~/tmp/directpath-tui
+```
+
+An application relay is a separate experiment: a connected Iroh node does not
+automatically forward for other endpoint pairs. A relay-hop result must be
+recorded separately from an AWDL, Thunderbolt, RDMA, or LAN result.
+
 The DGX is not an AWDL peer, and it remains `RDMA UNMEASURED` unless it and the
 application have a real RDMA `PacketTransport`. The LAN result is a separate
 custom-UDP measurement, not evidence of an RDMA transfer.
