@@ -80,6 +80,47 @@ func ReplyInventory(rw io.ReadWriter, local Inventory) (ControlRequest, *Selecti
 	return request, selection, nil
 }
 
+// RequestAndApply exchanges an inventory request over rw and applies the
+// resulting mutually selected link to controller. The peer's class must match
+// the local reconciliation result before any transition is reported.
+func RequestAndApply(rw io.ReadWriter, controller *LinkController, request ControlRequest, local Inventory) (*Selection, bool, error) {
+	if controller == nil {
+		return nil, false, errors.New("inventory controller is nil")
+	}
+	reply, err := RequestInventory(rw, request, local)
+	if err != nil {
+		return nil, false, err
+	}
+	selection, changed, err := controller.Reconcile(local, reply.Inventory)
+	if err != nil {
+		return nil, false, err
+	}
+	if !sameSelectionKind(selection, reply.Selection) {
+		return nil, false, errors.New("local inventory selection does not match peer")
+	}
+	return selection, changed, nil
+}
+
+// ReplyAndApply reads an inventory request from rw, applies the selected link
+// to controller, and writes the corresponding reply.
+func ReplyAndApply(rw io.ReadWriter, controller *LinkController, local Inventory) (ControlRequest, *Selection, bool, error) {
+	if controller == nil {
+		return ControlRequest{}, nil, false, errors.New("inventory controller is nil")
+	}
+	request, peerSelection, err := ReplyInventory(rw, local)
+	if err != nil {
+		return ControlRequest{}, nil, false, err
+	}
+	selection, changed, err := controller.Reconcile(local, request.Inventory)
+	if err != nil {
+		return ControlRequest{}, nil, false, err
+	}
+	if !sameSelectionKind(selection, peerSelection) {
+		return ControlRequest{}, nil, false, errors.New("local inventory selection does not match reply")
+	}
+	return request, selection, changed, nil
+}
+
 func validateRequest(request ControlRequest) error {
 	if request.RunID == "" {
 		return errors.New("inventory run id is empty")

@@ -92,8 +92,9 @@ the route and interface gates described in the custom-transport specification.
 authenticated peer inventories, an endpoint, and its `UDPTransports`; it
 applies the preferred mutual class and calls `Endpoint.RefreshAddr` when the
 advertised custom address set changes. It deliberately does not exchange
-inventories itself, so applications can retain their own control-plane
-authentication and evidence.
+inventories itself. `RequestAndApply` and `ReplyAndApply` provide the matching
+run/challenge-bound exchange for an authenticated Iroh stream, rejecting a
+peer that reports a different selected class.
 
 ## Two-host direct echo
 

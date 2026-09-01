@@ -2,6 +2,7 @@ package directpath
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -111,5 +112,40 @@ func TestInventoryControlRejectsEmptyBinding(t *testing.T) {
 	client.Close()
 	if err := <-done; err == nil {
 		t.Fatal("ReplyInventory accepted empty binding")
+	}
+}
+
+func TestInventoryControlAppliesTransition(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	clientTransport := newTestUDPTransport(t)
+	defer clientTransport.Close()
+	serverTransport := newTestUDPTransport(t)
+	defer serverTransport.Close()
+	clientController := &LinkController{Transports: UDPTransports{AWDL: clientTransport}}
+	serverController := &LinkController{Transports: UDPTransports{AWDL: serverTransport}}
+	available := func(address string) Inventory {
+		return Inventory{Links: []Link{{Kind: AWDL, Interface: "awdl0", Addresses: []string{address}, State: Available}}}
+	}
+	serverDone := make(chan error, 1)
+	go func() {
+		_, selection, changed, err := ReplyAndApply(server, serverController, available("fe80::2/64"))
+		if err == nil && (!changed || selection == nil || selection.Kind != AWDL) {
+			err = errors.New("server did not apply AWDL")
+		}
+		serverDone <- err
+	}()
+	selection, changed, err := RequestAndApply(client, clientController, ControlRequest{
+		RunID: "run", Challenge: "challenge", Inventory: available("fe80::1/64"),
+	}, available("fe80::1/64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || selection == nil || selection.Kind != AWDL {
+		t.Fatalf("client transition = %v, %v", selection, changed)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
 	}
 }
