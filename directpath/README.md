@@ -146,6 +146,24 @@ An application relay is a separate experiment: a connected Iroh node does not
 automatically forward for other endpoint pairs. A relay-hop result must be
 recorded separately from an AWDL, Thunderbolt, RDMA, or LAN result.
 
+`application-relay-demo` makes that boundary executable. Start `target` on C,
+copy its printed endpoint ID and IP to `relay` on B, then copy B's printed
+coordinates to `client` on A. The client reports only
+`route=application-relay`; it does not claim a direct selected link.
+
+```sh
+# C
+go run ./cmd/application-relay-demo -mode target -bind <c-ip>:45601
+
+# B, using C's printed coordinates
+go run ./cmd/application-relay-demo -mode relay -bind <b-ip>:45602 \
+  -peer-id <c-id> -peer-ip <c-ip>:45601
+
+# A, using B's printed coordinates
+go run ./cmd/application-relay-demo -mode client -bind <a-ip>:45603 \
+  -peer-id <b-id> -peer-ip <b-ip>:45602
+```
+
 The DGX is not an AWDL peer, and it remains `RDMA UNMEASURED` unless it and the
 application have a real RDMA `PacketTransport`. The LAN result is a separate
 custom-UDP measurement, not evidence of an RDMA transfer.
