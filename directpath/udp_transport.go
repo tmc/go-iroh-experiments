@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tmc/go-iroh/iroh"
@@ -26,9 +28,19 @@ type UDPTransport struct {
 
 	local netaddr.CustomAddr
 
-	mu      sync.RWMutex
-	enabled bool
-	pool    sync.Pool
+	mu            sync.RWMutex
+	enabled       bool
+	pool          sync.Pool
+	sent          atomic.Uint64
+	received      atomic.Uint64
+	lastSendError string
+}
+
+// UDPTransportStats reports packets accepted and sent by a UDPTransport.
+type UDPTransportStats struct {
+	Sent          uint64
+	Received      uint64
+	LastSendError string
 }
 
 var _ iroh.PacketTransport = (*UDPTransport)(nil)
@@ -124,6 +136,13 @@ func (t *UDPTransport) SetEnabled(enabled bool) bool {
 // Close closes the UDP socket.
 func (t *UDPTransport) Close() error { return t.conn.Close() }
 
+// Stats returns a snapshot of UDP packet activity for t.
+func (t *UDPTransport) Stats() UDPTransportStats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return UDPTransportStats{Sent: t.sent.Load(), Received: t.received.Load(), LastSendError: t.lastSendError}
+}
+
 // Serve adapts packet delivery for CustomTransport callers. Endpoints use
 // ServePackets because UDPTransport implements [iroh.PacketTransport].
 func (t *UDPTransport) Serve(ctx context.Context, recv func(iroh.CustomDatagram) bool) {
@@ -156,6 +175,7 @@ func (t *UDPTransport) ServePackets(ctx context.Context, recv func(iroh.Packet) 
 			}
 			continue
 		}
+		t.received.Add(1)
 		remoteAddr, err := customUDPAddr(t.id, remote)
 		if err != nil {
 			t.putBuffer(buf)
@@ -187,7 +207,22 @@ func (t *UDPTransport) SendPacket(remote netaddr.CustomAddr, local *netaddr.Cust
 		return false
 	}
 	n, err := t.conn.WriteToUDP(p, addr)
-	return err == nil && n == len(p)
+	ok := err == nil && n == len(p)
+	if ok {
+		t.sent.Add(1)
+		t.mu.Lock()
+		t.lastSendError = ""
+		t.mu.Unlock()
+	} else {
+		t.mu.Lock()
+		if err != nil {
+			t.lastSendError = err.Error()
+		} else {
+			t.lastSendError = io.ErrShortWrite.Error()
+		}
+		t.mu.Unlock()
+	}
+	return ok
 }
 
 func (t *UDPTransport) buffer() []byte {

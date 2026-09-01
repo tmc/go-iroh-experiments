@@ -48,6 +48,12 @@ type record struct {
 	Kind               directpath.LinkKind `json:"kind"`
 	TransportID        uint64              `json:"transport_id"`
 	DataTransport      string              `json:"data_transport"`
+	PacketsSent        uint64              `json:"packets_sent"`
+	PacketsReceived    uint64              `json:"packets_received"`
+	LastSendError      string              `json:"last_send_error,omitempty"`
+	SocketCustomSent   uint64              `json:"socket_custom_sent"`
+	SocketCustomRecv   uint64              `json:"socket_custom_received"`
+	SocketBlackholed   uint64              `json:"socket_blackholed"`
 	PayloadBytes       int                 `json:"payload_bytes"`
 	PayloadSHA256      string              `json:"payload_sha256"`
 	SelectedCustomPath bool                `json:"selected_custom_path"`
@@ -131,24 +137,24 @@ func listen(ctx context.Context, args []string) error {
 	}
 	conn, err := ep.Accept(ctx)
 	if err != nil {
-		return reportFailure(*evidenceDir, "listen", kind, id, fmt.Errorf("accept connection: %w", err))
+		return reportFailure(*evidenceDir, "listen", kind, id, tx, ep, fmt.Errorf("accept connection: %w", err))
 	}
 	stream, err := conn.AcceptStream(ctx)
 	if err != nil {
-		return reportFailure(*evidenceDir, "listen", kind, id, fmt.Errorf("accept stream: %w", err))
+		return reportFailure(*evidenceDir, "listen", kind, id, tx, ep, fmt.Errorf("accept stream: %w", err))
 	}
 	defer stream.Close()
 	payload := make([]byte, payloadBytes)
 	if _, err := io.ReadFull(stream, payload); err != nil {
-		return reportFailure(*evidenceDir, "listen", kind, id, fmt.Errorf("read payload: %w", err))
+		return reportFailure(*evidenceDir, "listen", kind, id, tx, ep, fmt.Errorf("read payload: %w", err))
 	}
 	digest := sha256.Sum256(payload)
 	if err := writeAll(stream, digest[:]); err != nil {
-		return reportFailure(*evidenceDir, "listen", kind, id, fmt.Errorf("write payload digest: %w", err))
+		return reportFailure(*evidenceDir, "listen", kind, id, tx, ep, fmt.Errorf("write payload digest: %w", err))
 	}
-	record, err := recordFor("listen", kind, id, digest, conn)
+	record, err := recordFor("listen", kind, id, tx, digest, conn)
 	if err != nil {
-		return reportFailure(*evidenceDir, "listen", kind, id, err)
+		return reportFailure(*evidenceDir, "listen", kind, id, tx, ep, err)
 	}
 	return report(*evidenceDir, record)
 }
@@ -205,35 +211,35 @@ func dial(ctx context.Context, args []string) error {
 	defer func() { go ep.Shutdown(context.Background()) }()
 	conn, err := connectWithDeadline(ctx, ep, netaddr.NewEndpointAddr(peerID).WithAddrs(peerAddr), alpn)
 	if err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("connect custom path: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("connect custom path: %w", err))
 	}
 	defer conn.Close()
 	if err := waitHandshake(ctx, conn); err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("authenticate custom path: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("authenticate custom path: %w", err))
 	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("open stream: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("open stream: %w", err))
 	}
 	defer stream.Close()
 	payload := make([]byte, payloadBytes)
 	if _, err := io.ReadFull(rand.Reader, payload); err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("generate payload: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("generate payload: %w", err))
 	}
 	digest := sha256.Sum256(payload)
 	if err := writeAll(stream, payload); err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("write payload: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("write payload: %w", err))
 	}
 	peerDigest := make([]byte, sha256.Size)
 	if _, err := io.ReadFull(stream, peerDigest); err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, fmt.Errorf("read payload digest: %w", err))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, fmt.Errorf("read payload digest: %w", err))
 	}
 	if !bytes.Equal(peerDigest, digest[:]) {
-		return reportFailure(*evidenceDir, "dial", kind, id, errors.New("payload digest acknowledgement did not match"))
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, errors.New("payload digest acknowledgement did not match"))
 	}
-	record, err := recordFor("dial", kind, id, digest, conn)
+	record, err := recordFor("dial", kind, id, tx, digest, conn)
 	if err != nil {
-		return reportFailure(*evidenceDir, "dial", kind, id, err)
+		return reportFailure(*evidenceDir, "dial", kind, id, tx, ep, err)
 	}
 	return report(*evidenceDir, record)
 }
@@ -312,12 +318,13 @@ func endpointCustomAddr(addr netaddr.EndpointAddr, id uint64) (netaddr.CustomAdd
 	return netaddr.CustomAddr{}, fmt.Errorf("endpoint did not advertise custom transport %d", id)
 }
 
-func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.Size]byte, conn *iroh.Conn) (record, error) {
+func recordFor(role string, kind directpath.LinkKind, id uint64, tx *directpath.UDPTransport, digest [sha256.Size]byte, conn *iroh.Conn) (record, error) {
 	binarySHA256, err := executableSHA256()
 	if err != nil {
 		return record{}, err
 	}
 	selected := selectedCustomPath(conn, id)
+	stats := tx.Stats()
 	verdict := "PASS"
 	if !selected {
 		verdict = "FAIL"
@@ -332,6 +339,9 @@ func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.
 		Kind:               kind,
 		TransportID:        id,
 		DataTransport:      "custom-udp",
+		PacketsSent:        stats.Sent,
+		PacketsReceived:    stats.Received,
+		LastSendError:      stats.LastSendError,
 		PayloadBytes:       payloadBytes,
 		PayloadSHA256:      hex.EncodeToString(digest[:]),
 		SelectedCustomPath: selected,
@@ -339,24 +349,32 @@ func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.
 	}, nil
 }
 
-func reportFailure(dir, role string, kind directpath.LinkKind, id uint64, cause error) error {
+func reportFailure(dir, role string, kind directpath.LinkKind, id uint64, tx *directpath.UDPTransport, ep *iroh.Endpoint, cause error) error {
 	binarySHA256, err := executableSHA256()
 	if err != nil {
 		return fmt.Errorf("%w; hash executable: %v", cause, err)
 	}
+	stats := tx.Stats()
+	endpointMetrics := ep.Metrics()
 	record := record{
-		ObservedAt:    time.Now().UTC(),
-		Role:          role,
-		OS:            runtime.GOOS,
-		Architecture:  runtime.GOARCH,
-		GoVersion:     runtime.Version(),
-		BinarySHA256:  binarySHA256,
-		Kind:          kind,
-		TransportID:   id,
-		DataTransport: "custom-udp",
-		PayloadBytes:  payloadBytes,
-		Verdict:       "FAIL",
-		Error:         cause.Error(),
+		ObservedAt:       time.Now().UTC(),
+		Role:             role,
+		OS:               runtime.GOOS,
+		Architecture:     runtime.GOARCH,
+		GoVersion:        runtime.Version(),
+		BinarySHA256:     binarySHA256,
+		Kind:             kind,
+		TransportID:      id,
+		DataTransport:    "custom-udp",
+		PacketsSent:      stats.Sent,
+		PacketsReceived:  stats.Received,
+		LastSendError:    stats.LastSendError,
+		SocketCustomSent: endpointMetrics.Socket.SendCustom,
+		SocketCustomRecv: endpointMetrics.Socket.RecvDataCustom,
+		SocketBlackholed: endpointMetrics.Socket.SendBlackholed,
+		PayloadBytes:     payloadBytes,
+		Verdict:          "FAIL",
+		Error:            cause.Error(),
 	}
 	if err := writeRecord(dir, record); err != nil {
 		return fmt.Errorf("%w; write failure evidence: %v", cause, err)
