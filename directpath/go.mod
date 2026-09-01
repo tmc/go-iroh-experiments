@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/tmc/go-iroh v0.3.0
 	github.com/tmc/macgo v0.1.4
+	golang.org/x/sys v0.47.0
 )
 
 require (
@@ -15,6 +16,5 @@ require (
 	github.com/quic-go/quic-go v0.62.0 // indirect
 	golang.org/x/crypto v0.56.0 // indirect
 	golang.org/x/net v0.57.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 	lukechampine.com/blake3 v1.4.1 // indirect
 )

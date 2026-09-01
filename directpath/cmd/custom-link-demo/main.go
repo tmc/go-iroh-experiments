@@ -90,6 +90,7 @@ func listen(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
 	kindText := fs.String("kind", "", "awdl or thunderbolt")
 	bindText := fs.String("bind", "", "numeric local UDP address host:port")
+	interfaceName := fs.String("interface", "", "local network interface for the UDP socket")
 	evidenceDir := fs.String("evidence-dir", "", "directory for the durable result")
 	timeout := fs.Duration("timeout", 2*time.Minute, "accept timeout")
 	if err := fs.Parse(args); err != nil {
@@ -106,7 +107,7 @@ func listen(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := directpath.NewUDPTransport(id, kind, bind)
+	tx, err := directpath.NewUDPTransportOnInterface(id, kind, bind, *interfaceName)
 	if err != nil {
 		return err
 	}
@@ -163,6 +164,7 @@ func dial(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("dial", flag.ContinueOnError)
 	kindText := fs.String("kind", "", "awdl or thunderbolt")
 	bindText := fs.String("bind", "", "numeric local UDP address host:port")
+	interfaceName := fs.String("interface", "", "local network interface for the UDP socket")
 	peerIDText := fs.String("peer-id", "", "listener endpoint ID")
 	peerAddrText := fs.String("peer-addr", "", "listener custom address")
 	evidenceDir := fs.String("evidence-dir", "", "directory for the durable result")
@@ -192,7 +194,7 @@ func dial(ctx context.Context, args []string) error {
 	if peerAddr.ID() != id {
 		return fmt.Errorf("peer transport id %d, want %d for %s", peerAddr.ID(), id, kind)
 	}
-	tx, err := directpath.NewUDPTransport(id, kind, bind)
+	tx, err := directpath.NewUDPTransportOnInterface(id, kind, bind, *interfaceName)
 	if err != nil {
 		return err
 	}

@@ -256,7 +256,7 @@ func (a *app) addTransport(ctx context.Context, kind directpath.LinkKind, iface 
 		return
 	}
 	id := transportID(kind)
-	tx, err := directpath.NewUDPTransport(id, kind, addr)
+	tx, err := directpath.NewUDPTransportOnInterface(id, kind, addr, iface.Name)
 	if err != nil {
 		a.addError(fmt.Sprintf("%s: %v", kind, err))
 		return

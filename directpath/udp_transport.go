@@ -48,8 +48,16 @@ var _ iroh.AdvertisingCustomTransport = (*UDPTransport)(nil)
 
 // NewUDPTransport opens a UDP socket at addr for a link of kind. addr must
 // name a numeric, concrete local address; an unspecified address could let the
-// operating system choose an unintended interface.
+// operating system choose an unintended interface. For an IPv6 scoped address,
+// the socket is bound to addr.Zone when the platform supports it.
 func NewUDPTransport(id uint64, kind LinkKind, addr *net.UDPAddr) (*UDPTransport, error) {
+	return NewUDPTransportOnInterface(id, kind, addr, addrZone(addr))
+}
+
+// NewUDPTransportOnInterface opens a UDP socket at addr and binds it to iface
+// when the platform supports interface-bound UDP sockets. iface may be empty.
+// On platforms without that socket option, iface is ignored.
+func NewUDPTransportOnInterface(id uint64, kind LinkKind, addr *net.UDPAddr, iface string) (*UDPTransport, error) {
 	if id == 0 {
 		return nil, errors.New("udp transport id is zero")
 	}
@@ -59,15 +67,25 @@ func NewUDPTransport(id uint64, kind LinkKind, addr *net.UDPAddr) (*UDPTransport
 	if addr == nil || len(addr.IP) == 0 || addr.IP.IsUnspecified() {
 		return nil, errors.New("udp transport local address is unspecified")
 	}
+	if iface == "" {
+		iface = addr.Zone
+	}
 	network := "udp6"
 	if addr.IP.To4() != nil {
 		network = "udp4"
 	}
-	conn, err := net.ListenUDP(network, addr)
+	conn, err := listenUDP(network, addr, iface)
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", network, err)
 	}
 	return NewUDPTransportWithSocket(id, kind, conn, conn.LocalAddr().(*net.UDPAddr))
+}
+
+func addrZone(addr *net.UDPAddr) string {
+	if addr == nil {
+		return ""
+	}
+	return addr.Zone
 }
 
 // NewUDPTransportWithSocket constructs a UDP transport using conn and advertises

@@ -95,7 +95,21 @@ func newTestApp(t *testing.T, ctx context.Context, node string) *app {
 		transports: make(map[directpath.LinkKind]*transport),
 		peers:      make(map[string]*peer),
 	}
-	a.addTransport(ctx, localNetwork, net.Interface{Name: "loopback"}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, net.IPv4(127, 0, 0, 255))
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loopback net.Interface
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			loopback = iface
+			break
+		}
+	}
+	if loopback.Name == "" {
+		t.Fatal("no loopback interface")
+	}
+	a.addTransport(ctx, localNetwork, loopback, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, net.IPv4(127, 0, 0, 255))
 	if a.transports[localNetwork] == nil {
 		t.Fatal("local transport was not opened")
 	}
