@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,10 @@ type offer struct {
 type record struct {
 	ObservedAt         time.Time           `json:"observed_at"`
 	Role               string              `json:"role"`
+	OS                 string              `json:"os"`
+	Architecture       string              `json:"architecture"`
+	GoVersion          string              `json:"go_version"`
+	BinarySHA256       string              `json:"binary_sha256"`
 	Kind               directpath.LinkKind `json:"kind"`
 	TransportID        uint64              `json:"transport_id"`
 	DataTransport      string              `json:"data_transport"`
@@ -136,7 +141,10 @@ func listen(ctx context.Context, args []string) error {
 	if err := writeAll(stream, digest[:]); err != nil {
 		return fmt.Errorf("write payload digest: %w", err)
 	}
-	record := recordFor("listen", kind, id, digest, conn)
+	record, err := recordFor("listen", kind, id, digest, conn)
+	if err != nil {
+		return err
+	}
 	return report(*evidenceDir, record)
 }
 
@@ -215,7 +223,10 @@ func dial(ctx context.Context, args []string) error {
 	if !bytes.Equal(peerDigest, digest[:]) {
 		return errors.New("payload digest acknowledgement did not match")
 	}
-	record := recordFor("dial", kind, id, digest, conn)
+	record, err := recordFor("dial", kind, id, digest, conn)
+	if err != nil {
+		return err
+	}
 	return report(*evidenceDir, record)
 }
 
@@ -262,7 +273,11 @@ func endpointCustomAddr(addr netaddr.EndpointAddr, id uint64) (netaddr.CustomAdd
 	return netaddr.CustomAddr{}, fmt.Errorf("endpoint did not advertise custom transport %d", id)
 }
 
-func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.Size]byte, conn *iroh.Conn) record {
+func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.Size]byte, conn *iroh.Conn) (record, error) {
+	binarySHA256, err := executableSHA256()
+	if err != nil {
+		return record{}, err
+	}
 	selected := selectedCustomPath(conn, id)
 	verdict := "PASS"
 	if !selected {
@@ -271,6 +286,10 @@ func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.
 	return record{
 		ObservedAt:         time.Now().UTC(),
 		Role:               role,
+		OS:                 runtime.GOOS,
+		Architecture:       runtime.GOARCH,
+		GoVersion:          runtime.Version(),
+		BinarySHA256:       binarySHA256,
 		Kind:               kind,
 		TransportID:        id,
 		DataTransport:      "custom-udp",
@@ -278,7 +297,24 @@ func recordFor(role string, kind directpath.LinkKind, id uint64, digest [sha256.
 		PayloadSHA256:      hex.EncodeToString(digest[:]),
 		SelectedCustomPath: selected,
 		Verdict:            verdict,
+	}, nil
+}
+
+func executableSHA256() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find executable: %w", err)
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open executable: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("hash executable: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func report(dir string, value record) error {

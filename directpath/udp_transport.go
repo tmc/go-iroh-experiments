@@ -141,9 +141,7 @@ func (t *UDPTransport) ServePackets(ctx context.Context, recv func(iroh.Packet) 
 			Data:     buf[:n],
 			Free:     t.freeBuffer(buf),
 		}
-		if !recv(packet) {
-			return
-		}
+		recv(packet)
 	}
 }
 
