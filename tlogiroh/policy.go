@@ -23,6 +23,14 @@ type Policy struct {
 // operator, and cosigned by at least k of the witnesses. origin must be
 // non-empty and contain no newline, operator must be non-nil, and
 // 0 <= k <= len(witnesses).
+//
+// A threshold of 0 is allowed and means operator-only: a checkpoint is
+// accepted on the operator signature alone, and any witness cosignatures are
+// ignored. Such a policy detects nothing that the operator itself does not
+// report, in particular it does not detect a split view served by the
+// operator, so use it only for a log with a single trusted operator, such as
+// in tests or during bring-up. Any policy that is meant to survive a
+// misbehaving operator needs k >= 1.
 func NewPolicy(origin string, operator note.Verifier, witnesses []note.Verifier, k int) (Policy, error) {
 	if origin == "" || strings.Contains(origin, "\n") {
 		return Policy{}, fmt.Errorf("tlogiroh: invalid origin %q", origin)
