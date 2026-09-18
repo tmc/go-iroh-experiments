@@ -223,3 +223,20 @@ go run ./cmd/twobox-directpath -mode client -id <id> -peer <host:port> -bytes 25
 The client reports each path with selected/validated/relayed flags and the
 achieved throughput. Pass `-relay=false` to forbid the relay fallback
 entirely, which turns it into a stricter version of the probe's `dial`.
+
+## Path migration measurement
+
+`path-migration-probe` measures what a path migration costs a
+latency-sensitive protocol: the RTT excursion, how long it lasts, and how many
+probe-timeout alarms fire during it. `PathWatcher` samples `WatchPaths` and
+`Stats` together and `Summarize` reduces the stream to one record per forced
+transition.
+
+```sh
+go run ./cmd/path-migration-probe -mode upgrade
+go run ./cmd/path-migration-probe -mode blackhole -relay-hold 45s
+```
+
+See `cmd/path-migration-probe/README.md` for the measured numbers, including
+the result that a blackholed direct path does not fall back to the relay: it
+closes the connection 30 s later.

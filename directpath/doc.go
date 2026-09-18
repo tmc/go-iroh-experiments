@@ -10,4 +10,10 @@
 // ReplyAndApply carry that transition over an authenticated Iroh stream. It is
 // appropriate for AWDL and Thunderbolt Bridge UDP experiments; it is not an
 // RDMA implementation.
+//
+// PathWatcher samples a connection's paths and QUIC statistics together, and
+// Summarize measures what each marked window of those samples cost: the RTT
+// excursion, how long it lasted, and how many probe timeouts fired. The
+// command in cmd/path-migration-probe drives both against a forced path
+// change and records the result.
 package directpath
