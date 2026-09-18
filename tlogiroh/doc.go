@@ -13,6 +13,13 @@
 // equivocation (two signed checkpoints of the same size with different
 // hashes).
 //
+// Equivocation is a same-author fork: one operator key signing two tree
+// heads of the same size. The package also carries a checker for a
+// structurally different conflict over application records placed in a log,
+// [VerifyConsumptionConflict]: two different signers each claiming the
+// single use of one lease. That is not a fork, so no fork checker —
+// [VerifyEquivocation] included — fires on it.
+//
 // A log is named by an origin string (the first line of its checkpoints),
 // conventionally the operator's note key name. Log and witness identities
 // are note keys ([note.Signer], [note.Verifier]); iroh endpoint keys
