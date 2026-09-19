@@ -62,12 +62,14 @@ type config struct {
 	jsonl     string
 	summary   string
 	timeout   time.Duration
+	netReport bool
+	relayOnly bool
 }
 
 func run(ctx context.Context, args []string) error {
 	var cfg config
 	fs := flag.NewFlagSet("path-migration-probe", flag.ContinueOnError)
-	fs.StringVar(&cfg.mode, "mode", modeBlackhole, "blackhole: force a direct path failure; upgrade: observe the relay-to-direct upgrade")
+	fs.StringVar(&cfg.mode, "mode", modeBlackhole, "blackhole, upgrade, or fallback; see the README")
 	fs.DurationVar(&cfg.settle, "settle", 5*time.Second, "traffic to run on the direct path before forcing a migration")
 	fs.DurationVar(&cfg.relayHold, "relay-hold", 15*time.Second, "time to hold the direct path blackholed")
 	fs.DurationVar(&cfg.recover, "recover", 20*time.Second, "time to observe after restoring the direct path")
@@ -77,6 +79,8 @@ func run(ctx context.Context, args []string) error {
 	fs.StringVar(&cfg.jsonl, "jsonl", "", "write the observation stream to this file as JSON lines")
 	fs.StringVar(&cfg.summary, "summary-json", "", "write the summary to this file as JSON")
 	fs.DurationVar(&cfg.timeout, "timeout", 5*time.Minute, "overall run timeout")
+	fs.BoolVar(&cfg.netReport, "net-report", true, "run net report; without it no direct path forms at all")
+	fs.BoolVar(&cfg.relayOnly, "relay-only", false, "dial only the relay URL, so the connection establishes on the relay path")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -90,6 +94,8 @@ func run(ctx context.Context, args []string) error {
 		return blackhole(ctx, cfg)
 	case modeUpgrade:
 		return upgrade(ctx, cfg)
+	case modeFallback:
+		return fallback(ctx, cfg)
 	default:
 		return fmt.Errorf("unknown mode %q", cfg.mode)
 	}
@@ -102,7 +108,129 @@ const (
 	// modeUpgrade observes the relay-to-direct upgrade a connection performs
 	// on its own, which is the migration an unmodified endpoint actually makes.
 	modeUpgrade = "upgrade"
+	// modeFallback establishes over a relay, lets the connection migrate to a
+	// direct route the probe owns, then blackholes that route to see whether
+	// the connection falls back to the relay it is still holding.
+	modeFallback = "fallback"
 )
+
+// netReportOption selects net report. Net report is what seeds the QUIC NAT
+// traversal candidate exchange: with it off, no direct path forms at all, even
+// when the peer has pinned a reachable external address.
+func netReportOption(cfg config) iroh.Option {
+	if cfg.netReport {
+		return iroh.WithNetReport()
+	}
+	return iroh.WithoutNetReport()
+}
+
+// fallback measures whether a connection that holds a validated relay path
+// returns to it when its selected direct route stops delivering packets.
+//
+// The direct route is a loopback forwarder the probe owns. Net reports are off
+// and both endpoints bind to unspecified addresses, so the only NAT traversal
+// candidate either peer advertises is the forwarder address pinned with
+// AddExternalAddr. That makes the direct route blackholable without touching
+// either endpoint's socket.
+func fallback(ctx context.Context, cfg config) error {
+	server, err := iroh.Bind(ctx,
+		iroh.WithALPNs(alpn),
+		iroh.WithRelayMode(relay.ModeDefault()),
+		netReportOption(cfg),
+	)
+	if err != nil {
+		return fmt.Errorf("bind server: %w", err)
+	}
+	defer server.Shutdown(context.Background())
+	client, err := iroh.Bind(ctx,
+		iroh.WithALPNs(alpn),
+		iroh.WithRelayMode(relay.ModeDefault()),
+		netReportOption(cfg),
+		iroh.WithRelayFirstDial(),
+	)
+	if err != nil {
+		return fmt.Errorf("bind client: %w", err)
+	}
+	defer client.Shutdown(context.Background())
+
+	local := server.LocalAddr()
+	fwd, err := newForwarder(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(local.Port())})
+	if err != nil {
+		return err
+	}
+	defer fwd.Close()
+	go fwd.serve()
+	server.AddExternalAddr(fwd.addr().AddrPort())
+	log.Printf("direct route via forwarder %v to server %v", fwd.addr(), local)
+
+	serverAddr, err := waitAddr(ctx, server, false)
+	if err != nil {
+		return err
+	}
+	if cfg.relayOnly {
+		serverAddr = relayOnlyAddr(serverAddr)
+	}
+	log.Printf("dialing %v", serverAddr)
+	go serve(ctx, server)
+
+	conn, err := client.Connect(ctx, serverAddr, alpn)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		return fmt.Errorf("open stream: %w", err)
+	}
+	defer stream.Close()
+
+	run, err := startRun(ctx, conn, cfg)
+	if err != nil {
+		return err
+	}
+	defer run.stop()
+
+	trafficCtx, stopTraffic := context.WithCancel(ctx)
+	defer stopTraffic()
+	trafficErr := make(chan error, 1)
+	go func() { trafficErr <- drive(trafficCtx, stream, cfg.ping) }()
+
+	run.watcher.Mark("connected")
+	if err := waitDirectSelected(ctx, conn, 120*time.Second); err != nil {
+		return err
+	}
+	run.watcher.Mark("direct-selected")
+	if err := wait(ctx, cfg.settle); err != nil {
+		return err
+	}
+
+	logCounts(fwd, "before blackhole")
+	run.watcher.Mark("force-relay")
+	fwd.block(true)
+	log.Printf("direct route blackholed")
+	if err := wait(ctx, cfg.relayHold); err != nil {
+		return err
+	}
+	logCounts(fwd, "after blackhole")
+	run.watcher.Mark("force-direct")
+	fwd.block(false)
+	log.Printf("direct route restored")
+	if err := wait(ctx, cfg.recover); err != nil {
+		return err
+	}
+
+	logCounts(fwd, "after recovery")
+	stopTraffic()
+	awaitTraffic(trafficErr)
+	return run.report(cfg)
+}
+
+// logCounts reports the forwarder's datagram counters, which tell whether the
+// route the probe owns is actually carrying the connection.
+func logCounts(f *forwarder, when string) {
+	out, back, dropped := f.counts()
+	log.Printf("forwarder %s: to-server=%d to-peer=%d dropped=%d", when, out, back, dropped)
+}
 
 // upgrade measures the relay-to-direct migration a connection makes by itself.
 // Both endpoints keep their IP transports, so the connection opens a relay
@@ -258,6 +386,9 @@ func blackhole(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
+	if cfg.relayOnly {
+		serverAddr = relayOnlyAddr(serverAddr)
+	}
 	log.Printf("server addr %v", serverAddr)
 
 	go serve(ctx, server)
@@ -288,7 +419,7 @@ func blackhole(ctx context.Context, cfg config) error {
 	if err := exchange(stream, 0); err != nil {
 		return fmt.Errorf("first exchange: %w", err)
 	}
-	if err := waitDirectSelected(ctx, conn, 60*time.Second); err != nil {
+	if err := waitDirectSelected(ctx, conn, 120*time.Second); err != nil {
 		return err
 	}
 
@@ -537,4 +668,14 @@ func (g *gate) ServePackets(ctx context.Context, recv func(iroh.Packet) bool) {
 		}
 		return recv(packet)
 	})
+}
+
+// relayOnlyAddr strips every direct candidate from addr, leaving one relay
+// URL, so a dial must establish the connection on the relay path.
+func relayOnlyAddr(addr netaddr.EndpointAddr) netaddr.EndpointAddr {
+	out := netaddr.NewEndpointAddr(addr.ID)
+	for _, u := range addr.RelayURLs() {
+		return out.WithRelayURL(u)
+	}
+	return out
 }

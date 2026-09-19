@@ -13,7 +13,7 @@ alone cannot be attributed to a window.
 
 ## Running
 
-Both modes need a reachable relay server.
+Every mode needs a reachable relay server.
 
 ```sh
 # The relay-to-direct upgrade a connection performs by itself.
@@ -24,6 +24,12 @@ go run ./cmd/path-migration-probe -mode upgrade \
 # A direct path that stops delivering packets.
 go run ./cmd/path-migration-probe -mode blackhole -relay-hold 45s \
   -jsonl ~/tmp/directpath-measure/blackhole.jsonl
+
+# An attempt to blackhole one path of a two-path connection. See
+# "What the fallback mode could not measure" below before trusting it.
+go run ./cmd/path-migration-probe -mode fallback -relay-only \
+  -relay-hold 40s -timeout 300s \
+  -jsonl ~/tmp/directpath-measure/fallback.jsonl
 ```
 
 `upgrade` binds two endpoints with their IP transports and a relay, dials
@@ -33,6 +39,13 @@ relay-first, and watches the connection choose a direct path.
 transport on loopback, waits for that path to be selected, then drops every
 packet on the client's side of it. Reported sends still succeed, so the peer
 sees a silent path rather than a local error.
+
+`fallback` binds two endpoints with their IP transports and a relay, pins a
+loopback UDP forwarder the probe owns as the server's external address,
+dials relay-only, waits for a direct path to be selected, and then stops
+delivering packets through the forwarder. `-net-report` (default true) is
+required: with net report off no direct path forms at all, even though the
+pinned address is advertised and reachable.
 
 ## Measured
 
@@ -61,38 +74,112 @@ caught a 664 ms handshake RTT, so the 2x threshold sat above every later
 sample. The detect time is unaffected. Take the baseline from a settled
 connection, not from the first sample, when comparing runs.
 
-### direct blackholed (`-mode blackhole`, two runs)
+The relay path is **not** dropped when the direct path wins. Counting paths
+per sample over the three runs:
 
-No migration occurred. This is the headline result.
+| run | samples | 1 path | 2 paths | samples containing a relayed path | relayed path selected |
+|-----|---------|--------|---------|-----------------------------------|-----------------------|
+| 1 | 805 | 106 | 699 | 805 | 108 |
+| 2 | 803 | 107 | 696 | 803 | 108 |
+| 3 | 804 | 106 | 698 | 804 | 108 |
+
+Every sample of every run contains a relayed path. After the upgrade it is
+validated and unselected, and it stays that way for the rest of the run.
+
+### direct blackholed, single-path connection (`-mode blackhole`, two runs)
 
 | run | hold | PTOs | outcome |
 |-----|------|------|---------|
 | 1 | 90 s | 10 | connection closed 30.0 s after the blackhole |
 | 2 | 45 s | 10 | connection closed 30.0 s after the blackhole |
 
-The selected path stayed `direct` for the whole blackhole. Ten probe timeouts
-fired, then the connection died with `timeout: no recent network activity`
-exactly 30.0 s after the first dropped packet, in both runs. It never fell
-back to the relay.
+Scope matters here, and it is narrower than it looks. In this mode the
+connection has exactly **one** path for its whole life: the path-count
+histogram over run 1 is `{1: 1403}`, and a relayed path appears in 0 of those
+1403 samples. So what these runs measure is: *when a connection's only path
+is blackholed, it dies 30.0 s later after 10 probe timeouts*, reproduced at
+both a 45 s and a 90 s hold. They are **not** evidence that iroh declines to
+fall back to an available relay — there was no relay path to fall back to.
 
-The cause is visible in the path snapshots: once a direct path validates, the
-relay path leaves `Conn.Paths()` entirely. With the custom transport as the
-only direct link there is exactly one path for the connection's whole life,
-so there is nothing to migrate to. With IP transports the connection holds
-three paths at once — one relayed and two direct — but the relayed one is
-dropped as soon as a direct path is selected, giving the same result under
-failure.
+The reason there is no relay path is in go-iroh's `registerConn`
+(`iroh/endpoint.go`). The relay migration fallback is installed only when the
+winning path is an IP address:
 
-For a `raftiroh` adapter this reframes the question. A direct-path failure is
-not a 2-second migration to absorb; at this revision it is a 30-second
-outage ending in a closed connection. An election timeout cannot ride it out,
-and reconnection, not migration, is what the adapter has to handle.
+```go
+if pathAddr.Kind() == socket.AddrIP {
+    for _, u := range remoteAddr.RelayURLs() {
+        m := e.sock.RelayMappedAddrFor(u, remote)
+        qc.SetMigrationFallbackRemote(net.UDPAddrFromAddrPort(m.AddrPort()))
+        break
+    }
+}
+```
+
+and the QUIC NAT traversal candidate set is seeded only from
+`remoteAddr.IPAddrs()`. A custom transport's address is `socket.AddrCustom`,
+so a connection established over one never gets a relay fallback, and a
+connection established over the relay never gains a custom-transport path.
+Both halves were checked: dialing the full address gives one custom path and
+no relay path; dialing relay-only (`-mode blackhole -relay-only`) gives one
+relay path and no direct path after 120 s.
+
+### What the `fallback` mode could not measure
+
+The decisive experiment — hold a validated relay path, kill only the selected
+direct path, and see whether iroh reselects path 0 — is **not answered here**,
+and the reason is itself a finding.
+
+`fallback` pins a loopback UDP forwarder the probe owns as the server's
+external address, so the probe can drop packets on the direct route without
+touching either endpoint's socket. It works up to a point: a direct path
+appears, its `PathInfo.Addr` is the forwarder's address, and it is selected.
+
+```
+forwarder before blackhole: to-server=26 to-peer=19 dropped=0
+direct route blackholed
+forwarder after blackhole:  to-server=26 to-peer=19 dropped=0
+direct route restored
+forwarder after recovery:   to-server=26 to-peer=19 dropped=0
+```
+
+Across a 40 s blackhole, **zero** datagrams reached the forwarder, its
+counters did not advance, and the connection kept running on the selected
+"direct" path at 0.11 ms minimum RTT with 0 PTOs. The forwarder carried 45
+datagrams in total, all during hole punching. So `PathInfo.Addr` reports the
+candidate address that created the path, not the address packets are being
+sent to: after hole punching, traffic moved to the peers' real socket
+addresses while the path kept reporting the pinned one. Blackholing the
+advertised address therefore blackholes nothing. Reproduced twice.
+
+That leaves no way, at this go-iroh revision and in this environment, to
+blackhole one path of a multi-path connection from inside the process:
+
+* a custom transport is the only hook that can drop an individual path's
+  datagrams, and a custom-transport connection never gets a relay path
+  (`registerConn`, above);
+* an externally pinned address can be blackholed but is not where the
+  packets go;
+* with `-net-report=false` no direct path forms at all, so there is nothing
+  to blackhole.
+
+Doing it properly needs either an out-of-process packet filter between two
+hosts, or a go-iroh test hook that can fail one path. **The cost of a
+direct-to-relay migration under this build is therefore not measured.** Do
+not infer it from the single-path blackhole numbers above.
 
 ## Build
 
 `directpath` needs `iroh.PacketTransport`, which is on go-iroh's unreleased
 `custom-transports` branch, and these measurements need `ConnStats.PTOs` and
 `SpuriousLosses`, which landed on `main` after that branch forked. No single
-published go-iroh has both. The runs above used a local worktree at v0.2.1
+published go-iroh has both. The runs above used a local worktree at
+`~/tmp/go-iroh-directpath-measure`, branch `directpath-measure-base`: v0.2.1
 with `custom-transports` commit 96e33b39 cherry-picked onto it, selected
-through the module's ignored `go.work`.
+through this module's ignored `go.work`.
+
+That worktree is **dirty**: `internal/socket/custom_recv_test.go` carries an
+uncommitted change adding `func (t *burstTransport) ID() uint64 { return 7 }`,
+which the cherry-pick requires and the test file did not have. It is left
+uncommitted on purpose so the cherry-pick stays a clean single commit, but it
+means the dependency this measurement builds against is not reproducible from
+git alone.

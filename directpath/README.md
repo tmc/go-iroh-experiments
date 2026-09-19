@@ -237,6 +237,8 @@ go run ./cmd/path-migration-probe -mode upgrade
 go run ./cmd/path-migration-probe -mode blackhole -relay-hold 45s
 ```
 
-See `cmd/path-migration-probe/README.md` for the measured numbers, including
-the result that a blackholed direct path does not fall back to the relay: it
-closes the connection 30 s later.
+See `cmd/path-migration-probe/README.md` for the measured numbers: the
+relay-to-direct upgrade costs a 2.1 s RTT excursion and 2 PTOs, and a
+connection whose only path is blackholed closes 30.0 s later after 10 PTOs.
+The cost of migrating a multi-path connection off a dead direct path is not
+measured; that README says why.
