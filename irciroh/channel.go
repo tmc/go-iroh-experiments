@@ -3,6 +3,7 @@ package irciroh
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"iter"
@@ -87,6 +88,20 @@ const (
 	// Text. It carries no From: like [Lagged], it is this node saying
 	// something about itself rather than about anybody on the channel.
 	Split
+	// Edited reports a message edit (KindEdit).
+	Edited
+	// Deleted reports a message deletion (KindDelete).
+	Deleted
+	// Reacted reports a reaction added to a message (KindReact).
+	Reacted
+	// Unreacted reports a reaction removed from a message (KindUnreact).
+	Unreacted
+	// Labeled reports a label mutation (KindLabel).
+	Labeled
+	// Task reports a task coordination event (KindTask).
+	Task
+	// Revoked reports a delegation revocation (KindRevoke).
+	Revoked
 )
 
 // String returns the event kind's name.
@@ -116,6 +131,20 @@ func (k EventKind) String() string {
 		return "replayed"
 	case Split:
 		return "split"
+	case Edited:
+		return "edit"
+	case Deleted:
+		return "delete"
+	case Reacted:
+		return "react"
+	case Unreacted:
+		return "unreact"
+	case Labeled:
+		return "label"
+	case Task:
+		return "task"
+	case Revoked:
+		return "revoke"
 	}
 	return fmt.Sprintf("EventKind(%d)", uint8(k))
 }
@@ -144,6 +173,23 @@ type Event struct {
 	By Member
 	// Time is the sender's clock reading.
 	Time time.Time
+
+	// MsgID is the deterministic 32-byte message identifier computed from
+	// the channel domain, sender key, and sequence number.
+	MsgID [32]byte
+	// Profile is the optional v2 profile slug carried by the message.
+	Profile string
+	// ThreadRoot is the optional v2 thread root MsgID.
+	ThreadRoot [32]byte
+	// ReplyTo is the optional v2 parent MsgID being replied to or targeted.
+	ReplyTo [32]byte
+	// Meta carries optional v2 structured key-value metadata.
+	Meta []KV
+	// Attachments carries optional v2 content-addressed blob references.
+	Attachments []BlobRef
+	// Operator is non-zero when From is speaking under a verified
+	// [DelegationCert] signed by Operator.
+	Operator [32]byte
 }
 
 // A Member is one participant seen on a channel.
@@ -241,6 +287,10 @@ type Channel struct {
 	// last set moderated. See newer.
 	modeAt time.Time
 	modeBy key.EndpointID
+	// delegations caches verified DelegationCerts by delegate EndpointID.
+	delegations map[key.EndpointID]DelegationCert
+	// localDelegation is re-announced on presence pings while valid.
+	localDelegation *DelegationCert
 }
 
 // checkChannel validates an IRC channel name and returns its folded form.
@@ -269,6 +319,70 @@ func checkChannel(name string) (string, error) {
 
 // Name returns the channel's folded name, including its # prefix.
 func (c *Channel) Name() string { return c.name }
+
+// sendConfig holds optional v2 fields for [Channel.SendV2].
+type sendConfig struct {
+	kind        Kind
+	profile     string
+	threadRoot  [32]byte
+	replyTo     [32]byte
+	meta        []KV
+	attachments []BlobRef
+}
+
+// SendOption configures a message sent by [Channel.SendV2].
+type SendOption func(*sendConfig)
+
+// WithKind sets the wire [Kind] of the message (defaults to [KindMessage]).
+func WithKind(k Kind) SendOption {
+	return func(c *sendConfig) { c.kind = k }
+}
+
+// WithProfile sets the optional profile slug on the message.
+func WithProfile(profile string) SendOption {
+	return func(c *sendConfig) { c.profile = profile }
+}
+
+// WithThreadRoot sets the 32-byte thread root [MsgID] on the message.
+func WithThreadRoot(id [32]byte) SendOption {
+	return func(c *sendConfig) { c.threadRoot = id }
+}
+
+// WithReplyTo sets the 32-byte parent [MsgID] on the message.
+func WithReplyTo(id [32]byte) SendOption {
+	return func(c *sendConfig) { c.replyTo = id }
+}
+
+// WithMeta attaches structured key-value metadata to the message.
+func WithMeta(meta []KV) SendOption {
+	return func(c *sendConfig) { c.meta = append(c.meta, meta...) }
+}
+
+// WithAttachments attaches content-addressed blob references to the message.
+func WithAttachments(refs []BlobRef) SendOption {
+	return func(c *sendConfig) { c.attachments = append(c.attachments, refs...) }
+}
+
+// SendV2 broadcasts a v2 envelope (on a public channel) or v3 sealed note
+// (on a sealed channel) with optional structured fields, and returns its
+// deterministic 32-byte [MsgID]. When no v2-only fields, kinds, or newlines
+// are used, a backward-compatible v1 envelope or v2 sealed note is emitted.
+func (c *Channel) SendV2(ctx context.Context, text string, opts ...SendOption) ([32]byte, error) {
+	cfg := sendConfig{kind: KindMessage}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.kind == 0 {
+		cfg.kind = KindMessage
+	}
+	if err := c.mayspeak(); err != nil {
+		return [32]byte{}, err
+	}
+	msgID, _, err := c.broadcastV2(ctx, cfg, text)
+	return msgID, err
+}
 
 // Say broadcasts text to the channel.
 func (c *Channel) Say(ctx context.Context, text string) error {
@@ -536,26 +650,48 @@ func (c *Channel) shutdown() {
 // note when the channel is sealed. It returns the time the envelope or
 // note carries, which is the time receivers order it by.
 func (c *Channel) broadcast(ctx context.Context, k kind, text string) (time.Time, error) {
+	_, at, err := c.broadcastV2(ctx, sendConfig{kind: k}, text)
+	return at, err
+}
+
+// broadcastV2 signs and gossips one v1/v2 envelope or v2/v3 sealed note,
+// returning its deterministic MsgID and timestamp.
+func (c *Channel) broadcastV2(ctx context.Context, cfg sendConfig, text string) ([32]byte, time.Time, error) {
 	if c.seal != nil {
-		return c.seal.broadcast(ctx, k, text)
+		return c.seal.broadcastV2(ctx, cfg, text)
 	}
 	c.sending.Lock()
 	defer c.sending.Unlock()
-	e, err := sign(c.node.secret(), c.domain(), k, c.node.nextSeq(), c.node.Nick(), text)
+	k := cfg.kind
+	if k == 0 {
+		k = KindMessage
+	}
+	domain := c.domain()
+	e, err := signV2(c.node.secret(), domain, Envelope{
+		Kind:        uint8(k),
+		Seq:         c.node.nextSeq(),
+		Nick:        c.node.Nick(),
+		Profile:     cfg.profile,
+		ThreadRoot:  cfg.threadRoot,
+		ReplyTo:     cfg.replyTo,
+		Text:        text,
+		Meta:        cfg.meta,
+		Attachments: cfg.attachments,
+	})
 	if err != nil {
-		return time.Time{}, err
+		return [32]byte{}, time.Time{}, err
 	}
 	b, err := e.encode()
 	if err != nil {
-		return time.Time{}, err
+		return [32]byte{}, time.Time{}, err
 	}
 	if err := c.topic.Broadcast(ctx, b); err != nil {
-		return time.Time{}, fmt.Errorf("broadcast to %s: %w", c.name, err)
+		return [32]byte{}, time.Time{}, fmt.Errorf("broadcast to %s: %w", c.name, err)
 	}
 	// This node's own lines are part of the channel's history, and it
 	// is the only member that will not receive them back from gossip.
 	c.remember(kind(e.Kind), b)
-	return e.at(), nil
+	return e.MsgID(domain), e.at(), nil
 }
 
 // remember keeps one envelope for a joiner to ask about, when this node
@@ -585,15 +721,30 @@ func (c *Channel) domain() [32]byte { return [32]byte(TopicID(c.name, c.secret))
 // ping broadcasts presence, carrying the channel topic when this node knows
 // one so that a new member learns it without asking.
 func (c *Channel) ping(ctx context.Context) error {
+	now := time.Now()
 	c.mu.Lock()
 	text := ""
 	if c.set && c.subject != "" {
 		text = topicMark + c.subject
 	}
 	if m := c.members[c.node.ID()]; m != nil {
-		m.seen = time.Now()
+		m.seen = now
+	}
+	var meta []KV
+	if c.localDelegation != nil {
+		if err := c.localDelegation.Verify(now, c.name); err == nil {
+			if raw, err := c.localDelegation.Encode(); err == nil {
+				meta = []KV{{Key: MetaDelegation, Value: base64.RawStdEncoding.EncodeToString(raw)}}
+			}
+		} else {
+			c.localDelegation = nil
+		}
 	}
 	c.mu.Unlock()
+	if len(meta) > 0 {
+		_, _, err := c.broadcastV2(ctx, sendConfig{kind: KindPing, meta: meta}, text)
+		return err
+	}
 	_, err := c.broadcast(ctx, kindPing, text)
 	return err
 }
@@ -1020,7 +1171,15 @@ func (c *Channel) handle(ev gossip.Event) {
 		return
 	}
 	latest := c.lastSeq[from].top == e.Seq
-	out := c.apply(kind(e.Kind), e.Nick, e.Text, from, e.at(), now, latest)
+	meta := msgMeta{
+		msgID:       e.MsgID(c.domain()),
+		profile:     e.Profile,
+		threadRoot:  e.ThreadRoot,
+		replyTo:     e.ReplyTo,
+		meta:        e.Meta,
+		attachments: e.Attachments,
+	}
+	out := c.applyV2(kind(e.Kind), e.Nick, e.Text, from, e.at(), now, latest, meta)
 	c.mu.Unlock()
 	for _, x := range out {
 		// What is kept is what this node accepted and showed its own
@@ -1034,6 +1193,16 @@ func (c *Channel) handle(ev gossip.Event) {
 	}
 }
 
+// msgMeta carries optional v2/v3 metadata into [Channel.applyV2].
+type msgMeta struct {
+	msgID       [32]byte
+	profile     string
+	threadRoot  [32]byte
+	replyTo     [32]byte
+	meta        []KV
+	attachments []BlobRef
+}
+
 // apply updates channel state from one verified message and returns the
 // events to emit. It is reached from a signed envelope on a public
 // channel and from a sealed note on a sealed one; by the time it is
@@ -1044,6 +1213,10 @@ func (c *Channel) handle(ev gossip.Event) {
 // one that gossip delivered late was sent under whatever nick the sender
 // had then, and taking it would undo a rename until the next ping.
 func (c *Channel) apply(k kind, nick, text string, from key.EndpointID, at, now time.Time, latest bool) []Event {
+	return c.applyV2(k, nick, text, from, at, now, latest, msgMeta{})
+}
+
+func (c *Channel) applyV2(k kind, nick, text string, from key.EndpointID, at, now time.Time, latest bool, m msgMeta) []Event {
 	// Leaving is always heard. A part costs this node nothing and
 	// refusing one would keep a member in the roster against its will,
 	// which is the opposite of what a limit is for.
@@ -1077,11 +1250,11 @@ func (c *Channel) apply(k kind, nick, text string, from key.EndpointID, at, now 
 		}
 	}
 	if k == kindPart {
-		m := c.members[from]
-		if m == nil {
+		mem := c.members[from]
+		if mem == nil {
 			return nil
 		}
-		ev := Event{Kind: Parted, From: Member{ID: from, Nick: m.nick, Seen: m.seen}, Text: text, Time: at}
+		ev := Event{Kind: Parted, From: Member{ID: from, Nick: mem.nick, Seen: mem.seen}, Text: text, Time: at}
 		// The sender's window outlives it here, until [seqSet.prune]:
 		// deleting it would let anyone holding the member's recent
 		// envelopes play them back as new, and the clock alone refuses
@@ -1090,10 +1263,35 @@ func (c *Channel) apply(k kind, nick, text string, from key.EndpointID, at, now 
 		return []Event{ev}
 	}
 
+	if len(m.meta) > 0 {
+		c.absorbDelegation(from, m.meta, now)
+	}
+	var operator [32]byte
+	if cert, ok := c.lookupDelegationLocked(from, now); ok {
+		if cert.Profile == "" || m.profile == "" || cert.Profile == m.profile {
+			operator = cert.Operator
+		}
+	}
+	makeEvent := func(ek EventKind) Event {
+		return Event{
+			Kind:        ek,
+			From:        c.snapshot(from),
+			Text:        text,
+			Time:        at,
+			MsgID:       m.msgID,
+			Profile:     m.profile,
+			ThreadRoot:  m.threadRoot,
+			ReplyTo:     m.replyTo,
+			Meta:        m.meta,
+			Attachments: m.attachments,
+			Operator:    operator,
+		}
+	}
+
 	var out []Event
 	was := ""
-	if m := c.members[from]; m != nil {
-		was = m.nick
+	if mem := c.members[from]; mem != nil {
+		was = mem.nick
 	}
 	if k == kindNick && text != "" {
 		nick = text
@@ -1128,11 +1326,11 @@ func (c *Channel) apply(k kind, nick, text string, from key.EndpointID, at, now 
 		// keeps what its presence told us: being quiet is not being
 		// absent.
 		if !c.silenced(from) {
-			out = append(out, Event{Kind: Message, From: c.snapshot(from), Text: text, Time: at})
+			out = append(out, makeEvent(Message))
 		}
 	case kindNotice:
 		if !c.silenced(from) {
-			out = append(out, Event{Kind: Notice, From: c.snapshot(from), Text: text, Time: at})
+			out = append(out, makeEvent(Notice))
 		}
 	case kindMode:
 		out = append(out, c.applyMode(text, from, at)...)
@@ -1144,11 +1342,44 @@ func (c *Channel) apply(k kind, nick, text string, from key.EndpointID, at, now 
 		// the topic would be silenced in name only.
 		if !c.silenced(from) && c.newerTopic(from, at) {
 			c.subject, c.by, c.at, c.set, c.firm = text, from, at, true, true
-			out = append(out, Event{Kind: TopicChanged, From: c.snapshot(from), Text: text, Time: at})
+			out = append(out, Event{Kind: TopicChanged, From: c.snapshot(from), Text: text, Time: at, MsgID: m.msgID, Operator: operator})
 		}
 	case kindNick:
 		if latest && text != "" && text != was {
 			out = append(out, Event{Kind: NickChanged, From: c.snapshot(from), Text: text, Old: was, Time: at})
+		}
+	case KindEdit:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Edited))
+		}
+	case KindDelete:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Deleted))
+		}
+	case KindReact:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Reacted))
+		}
+	case KindUnreact:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Unreacted))
+		}
+	case KindLabel:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Labeled))
+		}
+	case KindTask:
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Task))
+		}
+	case KindRevoke:
+		if delegateID, err := key.ParseEndpointID(strings.TrimSpace(text)); err == nil && c.delegations != nil {
+			if cert, ok := c.delegations[delegateID]; ok && cert.Operator == from.Bytes() {
+				delete(c.delegations, delegateID)
+			}
+		}
+		if !c.silenced(from) {
+			out = append(out, makeEvent(Revoked))
 		}
 	}
 	return out

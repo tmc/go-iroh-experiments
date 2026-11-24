@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,10 +249,15 @@ type outgoing struct {
 	roster map[key.EndpointID]mls.LeafIndex
 }
 
-// noteVersion is the format version of a sealed channel's plaintext.
+// noteVersion is the v2 format version of a sealed channel's plaintext.
 const noteVersion = 2
 
-// A note is the plaintext of one message on a sealed channel. MLS
+// noteVersion3 is the v3 format version of a sealed channel's plaintext,
+// carrying structured metadata, profiles, threading, attachments (with
+// per-blob AEAD keys), and multiline text inside the MLS encryption boundary.
+const noteVersion3 = 3
+
+// A note is the v2 plaintext of one message on a sealed channel. MLS
 // authenticates the sender and rejects a replay within an epoch, so a
 // note carries neither an [envelope]'s sender nor its signature.
 //
@@ -268,20 +274,59 @@ type note struct {
 	Text    string
 }
 
-// decodeNote parses the plaintext of a sealed message and refuses a note
-// whose nick or text [checkLine] would not send.
-func decodeNote(b []byte) (note, error) {
-	var n note
-	if err := postcard.Unmarshal(b, &n); err != nil {
-		return note{}, fmt.Errorf("decode note: %w", err)
+// noteV3 is the v3 plaintext of one message on a sealed channel.
+type noteV3 struct {
+	Version     uint8
+	Kind        uint8
+	Seq         uint64
+	Time        int64
+	Nick        string
+	Profile     string
+	ThreadRoot  [32]byte
+	ReplyTo     [32]byte
+	Text        string
+	Meta        []KV
+	Attachments []BlobRef
+}
+
+// decodeNote parses the plaintext of a sealed message (v2 or v3) and refuses
+// a note whose nick, profile, or text would not be sent.
+func decodeNote(b []byte) (noteV3, error) {
+	if len(b) == 0 {
+		return noteV3{}, errors.New("decode note: empty")
 	}
-	if n.Version != noteVersion {
-		return note{}, fmt.Errorf("decode note: version %d: %w", n.Version, errVersion)
+	if len(b) > MaxEnvelopeSize {
+		return noteV3{}, fmt.Errorf("decode note: %d bytes: %w", len(b), ErrTooLarge)
 	}
-	if err := checkLine(n.Nick, n.Text); err != nil {
-		return note{}, fmt.Errorf("decode note: %w", err)
+	switch b[0] {
+	case noteVersion:
+		var n note
+		if err := postcard.Unmarshal(b, &n); err != nil {
+			return noteV3{}, fmt.Errorf("decode note: %w", err)
+		}
+		if err := checkLine(n.Nick, n.Text); err != nil {
+			return noteV3{}, fmt.Errorf("decode note: %w", err)
+		}
+		return noteV3{
+			Version: n.Version,
+			Kind:    n.Kind,
+			Seq:     n.Seq,
+			Time:    n.Time,
+			Nick:    n.Nick,
+			Text:    n.Text,
+		}, nil
+	case noteVersion3:
+		var n noteV3
+		if err := postcard.Unmarshal(b, &n); err != nil {
+			return noteV3{}, fmt.Errorf("decode note: %w", err)
+		}
+		if err := checkLineV2(n.Nick, n.Profile, n.Text); err != nil {
+			return noteV3{}, fmt.Errorf("decode note: %w", err)
+		}
+		return n, nil
+	default:
+		return noteV3{}, fmt.Errorf("decode note: version %d: %w", b[0], errVersion)
 	}
-	return n, nil
 }
 
 // A recent is the set of sequence numbers most recently accepted from
@@ -323,43 +368,92 @@ func (s *sealed) seated() bool {
 
 // broadcast seals one note and gossips it.
 func (s *sealed) broadcast(ctx context.Context, k kind, text string) (time.Time, error) {
+	_, at, err := s.broadcastV2(ctx, sendConfig{kind: k}, text)
+	return at, err
+}
+
+// broadcastV2 seals one v2 or v3 note and gossips it, returning its
+// deterministic MsgID and timestamp.
+func (s *sealed) broadcastV2(ctx context.Context, cfg sendConfig, text string) ([32]byte, time.Time, error) {
 	s.sending.Lock()
 	defer s.sending.Unlock()
 	now := time.UnixMilli(time.Now().UnixMilli())
-	b, err := s.seal(k, text, now)
+	msgID, b, err := s.sealV2(cfg, text, now)
 	if err != nil {
-		return time.Time{}, err
+		return [32]byte{}, time.Time{}, err
 	}
 	if err := s.ch.topic.Broadcast(ctx, b); err != nil {
-		return time.Time{}, fmt.Errorf("broadcast to %s: %w", s.ch.name, err)
+		return [32]byte{}, time.Time{}, fmt.Errorf("broadcast to %s: %w", s.ch.name, err)
 	}
-	return now, nil
+	return msgID, now, nil
 }
 
 // seal encodes and seals one note, and keeps it in the outbox unless it
 // is presence. A ping is not worth sending twice: the next one
 // supersedes it.
 func (s *sealed) seal(k kind, text string, now time.Time) ([]byte, error) {
+	_, b, err := s.sealV2(sendConfig{kind: k}, text, now)
+	return b, err
+}
+
+func (s *sealed) sealV2(cfg sendConfig, text string, now time.Time) ([32]byte, []byte, error) {
 	nick := s.ch.node.Nick()
-	if err := checkLine(nick, text); err != nil {
-		return nil, fmt.Errorf("seal note: %w", err)
+	k := cfg.kind
+	if k == 0 {
+		k = KindMessage
 	}
-	n := note{Version: noteVersion, Kind: uint8(k), Seq: s.ch.node.nextSeq(), Time: now.UnixMilli(), Nick: nick, Text: text}
-	plain, err := postcard.Marshal(n)
+	useV3 := k > KindRank ||
+		cfg.profile != "" ||
+		cfg.threadRoot != [32]byte{} ||
+		cfg.replyTo != [32]byte{} ||
+		len(cfg.meta) > 0 ||
+		len(cfg.attachments) > 0 ||
+		strings.ContainsRune(text, '\n')
+
+	var (
+		plain []byte
+		err   error
+	)
+	seq := s.ch.node.nextSeq()
+	if useV3 {
+		if err := checkLineV2(nick, cfg.profile, text); err != nil {
+			return [32]byte{}, nil, fmt.Errorf("seal note: %w", err)
+		}
+		n := noteV3{
+			Version:     noteVersion3,
+			Kind:        uint8(k),
+			Seq:         seq,
+			Time:        now.UnixMilli(),
+			Nick:        nick,
+			Profile:     cfg.profile,
+			ThreadRoot:  cfg.threadRoot,
+			ReplyTo:     cfg.replyTo,
+			Text:        text,
+			Meta:        cfg.meta,
+			Attachments: cfg.attachments,
+		}
+		plain, err = postcard.Marshal(n)
+	} else {
+		if err := checkLine(nick, text); err != nil {
+			return [32]byte{}, nil, fmt.Errorf("seal note: %w", err)
+		}
+		n := note{Version: noteVersion, Kind: uint8(k), Seq: seq, Time: now.UnixMilli(), Nick: nick, Text: text}
+		plain, err = postcard.Marshal(n)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("encode note: %w", err)
+		return [32]byte{}, nil, fmt.Errorf("encode note: %w", err)
 	}
 	if len(plain) > MaxEnvelopeSize {
-		return nil, fmt.Errorf("encode note: %d bytes: %w", len(plain), ErrTooLarge)
+		return [32]byte{}, nil, fmt.Errorf("encode note: %d bytes: %w", len(plain), ErrTooLarge)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.group == nil {
-		return nil, fmt.Errorf("%s: not yet welcomed", s.ch.name)
+		return [32]byte{}, nil, fmt.Errorf("%s: not yet welcomed", s.ch.name)
 	}
 	b, err := s.protect(plain)
 	if err != nil {
-		return nil, err
+		return [32]byte{}, nil, err
 	}
 	if k != kindPing {
 		if len(s.outbox) >= maxOutbox {
@@ -367,7 +461,8 @@ func (s *sealed) seal(k kind, text string, now time.Time) ([]byte, error) {
 		}
 		s.outbox = append(s.outbox, outgoing{at: now, plain: plain, roster: s.roster})
 	}
-	return b, nil
+	msgID := MsgID(s.ch.domain(), s.ch.node.ID().Bytes(), seq)
+	return msgID, b, nil
 }
 
 // protect seals plaintext in the current epoch. The caller holds s.mu.
@@ -712,8 +807,16 @@ func (s *sealed) application(content *mls.AuthenticatedContent, now time.Time) [
 	if at.After(now.Add(maxClockSkew)) {
 		at = now
 	}
+	meta := msgMeta{
+		msgID:       MsgID(s.ch.domain(), from.Bytes(), n.Seq),
+		profile:     n.Profile,
+		threadRoot:  n.ThreadRoot,
+		replyTo:     n.ReplyTo,
+		meta:        n.Meta,
+		attachments: n.Attachments,
+	}
 	s.ch.mu.Lock()
-	out := s.ch.apply(kind(n.Kind), n.Nick, n.Text, from, at, now, latest)
+	out := s.ch.applyV2(kind(n.Kind), n.Nick, n.Text, from, at, now, latest, meta)
 	s.ch.mu.Unlock()
 	if kind(n.Kind) == kindPart && s.isFounder() {
 		// Leaving is a request: the member cannot take itself out of

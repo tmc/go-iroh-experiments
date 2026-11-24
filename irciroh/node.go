@@ -86,6 +86,10 @@ type Node struct {
 	invites  budgets
 	inviting chan struct{}
 
+	// coordFn serves incoming [ALPNCoord] requests. See [Node.SetCoordHandler].
+	cmu     sync.Mutex
+	coordFn CoordHandler
+
 	state *state
 	rv    *rendezvous
 	// find resolves a channel name into a member to bootstrap from.

@@ -47,8 +47,14 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if err := checkLine(e.Nick, e.Text); err != nil {
-			t.Fatalf("decode accepted a line checkLine refuses: %v", err)
+		if e.Version == wireVersion2 {
+			if err := checkLineV2(e.Nick, e.Profile, e.Text); err != nil {
+				t.Fatalf("decode accepted a v2 line checkLineV2 refuses: %v", err)
+			}
+		} else {
+			if err := checkLine(e.Nick, e.Text); err != nil {
+				t.Fatalf("decode accepted a line checkLine refuses: %v", err)
+			}
 		}
 		out, err := e.encode()
 		if err != nil {
@@ -105,7 +111,16 @@ func FuzzDecodeNote(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if n.Version != noteVersion || checkLine(n.Nick, n.Text) != nil {
+		switch n.Version {
+		case noteVersion:
+			if checkLine(n.Nick, n.Text) != nil {
+				t.Fatalf("decodeNote accepted v2 %+v", n)
+			}
+		case noteVersion3:
+			if checkLineV2(n.Nick, n.Profile, n.Text) != nil {
+				t.Fatalf("decodeNote accepted v3 %+v", n)
+			}
+		default:
 			t.Fatalf("decodeNote accepted %+v", n)
 		}
 	})

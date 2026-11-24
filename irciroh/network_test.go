@@ -55,6 +55,7 @@ func newTestNodeAt(t *testing.T, ctx context.Context, nick, dir string, sk *key.
 		gossip.ALPN: g.Handler(),
 		ALPN:        n.Handler(),
 		InviteALPN:  n.InviteHandler(),
+		ALPNCoord:   n.CoordHandler(),
 	}, nil)
 	if err != nil {
 		_ = ep.Shutdown(ctx)

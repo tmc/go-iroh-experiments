@@ -190,10 +190,16 @@ func (h dmHandler) serve(peer key.EndpointID, stream frameStream) error {
 	}
 
 	ev := Event{
-		Kind: Message,
-		From: Member{ID: peer, Nick: e.Nick, Seen: time.Now()},
-		Text: e.Text,
-		Time: e.at(),
+		Kind:        Message,
+		From:        Member{ID: peer, Nick: e.Nick, Seen: time.Now()},
+		Text:        e.Text,
+		Time:        e.at(),
+		MsgID:       e.MsgID(dmDomain),
+		Profile:     e.Profile,
+		ThreadRoot:  e.ThreadRoot,
+		ReplyTo:     e.ReplyTo,
+		Meta:        e.Meta,
+		Attachments: e.Attachments,
 	}
 	// The acknowledgement is written after the event is queued, so that
 	// it means the message was taken rather than merely read off the

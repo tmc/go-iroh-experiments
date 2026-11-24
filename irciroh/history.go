@@ -307,12 +307,18 @@ func (c *Channel) Recall(ctx context.Context, from netaddr.EndpointAddr, limit i
 			continue
 		}
 		c.emit(Event{
-			Kind: Replayed,
-			Was:  eventKind(kind(e.Kind)),
-			From: Member{ID: e.sender(), Nick: e.Nick},
-			Via:  via,
-			Text: e.Text,
-			Time: e.at(),
+			Kind:        Replayed,
+			Was:         eventKind(kind(e.Kind)),
+			From:        Member{ID: e.sender(), Nick: e.Nick},
+			Via:         via,
+			Text:        e.Text,
+			Time:        e.at(),
+			MsgID:       e.MsgID(domain),
+			Profile:     e.Profile,
+			ThreadRoot:  e.ThreadRoot,
+			ReplyTo:     e.ReplyTo,
+			Meta:        e.Meta,
+			Attachments: e.Attachments,
 		})
 		n++
 	}

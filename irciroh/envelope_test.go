@@ -2,12 +2,15 @@ package irciroh
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tmc/go-iroh/key"
+	"lukechampine.com/blake3"
 )
 
 // testDomain is the topic the tests sign against. Which one it is does
@@ -54,7 +57,7 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != e {
+			if !reflect.DeepEqual(got, e) {
 				t.Fatalf("decode round trip changed the envelope")
 			}
 			if got.sender() != sk.Public().EndpointID() {
@@ -100,7 +103,7 @@ func TestEnvelopeDecodeErrors(t *testing.T) {
 		{"seq tampered", tamper(func(e *envelope) { e.Seq = 99 }), errSignature},
 		{"time tampered", tamper(func(e *envelope) { e.Time += 1000 }), errSignature},
 		{"signature cleared", tamper(func(e *envelope) { e.Sig = [64]byte{} }), errSignature},
-		{"bad version", tamper(func(e *envelope) { e.Version = 2 }), errVersion},
+		{"bad version", tamper(func(e *envelope) { e.Version = 3 }), errVersion},
 		{"oversize", make([]byte, MaxEnvelopeSize+1), ErrTooLarge},
 	}
 	for _, tt := range tests {
@@ -332,5 +335,151 @@ func TestRefusedLineErrors(t *testing.T) {
 		if err := tt.call(); !errors.Is(err, tt.want) {
 			t.Errorf("%s = %v, want %v", tt.name, err, tt.want)
 		}
+	}
+}
+
+func TestEnvelopeV2RoundTripAndWireDispatch(t *testing.T) {
+	sk := testKey(t, 30)
+	rootID := [32]byte{1, 2, 3}
+	replyID := [32]byte{4, 5, 6}
+	blobHash := [32]byte{7, 8, 9}
+	blobKey := [32]byte{10, 11, 12}
+
+	// Plain message without v2 fields/kinds/newlines emits v1 on the wire.
+	plain, err := signV2(sk, testDomain, Envelope{
+		Kind: uint8(KindMessage),
+		Seq:  1,
+		Nick: "alice",
+		Text: "plain single line",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Version != wireVersion {
+		t.Fatalf("plain Version = %d, want %d", plain.Version, wireVersion)
+	}
+	pb, err := plain.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pb[0] != wireVersion {
+		t.Fatalf("plain wire byte 0 = %d, want %d", pb[0], wireVersion)
+	}
+	gotPlain, err := decode(pb, testDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotPlain, plain) {
+		t.Fatalf("plain decode mismatch:\ngot  %+v\nwant %+v", gotPlain, plain)
+	}
+
+	// Rich v2 message with multiline text, profile, threading, meta, attachments.
+	rich, err := signV2(sk, testDomain, Envelope{
+		Kind:       uint8(KindEdit),
+		Seq:        2,
+		Nick:       "alice",
+		Profile:    "reviewer-1",
+		ThreadRoot: rootID,
+		ReplyTo:    replyID,
+		Text:       "line 1\n\tline 2\nline 3",
+		Meta:       []KV{{Key: "label", Value: "p0"}, {Key: "origin", Value: "local"}},
+		Attachments: []BlobRef{{
+			Hash:      blobHash,
+			Size:      4096,
+			Name:      "report.md",
+			MediaType: "text/markdown",
+			Key:       blobKey,
+			Providers: []string{"peer-a"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rich.Version != wireVersion2 {
+		t.Fatalf("rich Version = %d, want %d", rich.Version, wireVersion2)
+	}
+	rb, err := rich.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb[0] != wireVersion2 {
+		t.Fatalf("rich wire byte 0 = %d, want %d", rb[0], wireVersion2)
+	}
+	gotRich, err := decode(rb, testDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotRich, rich) {
+		t.Fatalf("rich decode mismatch:\ngot  %+v\nwant %+v", gotRich, rich)
+	}
+
+	// Verify signature covers v2 fields (tampering any v2 field fails).
+	tamperV2 := func(name string, f func(*Envelope)) {
+		t.Run("tamper_"+name, func(t *testing.T) {
+			e := rich
+			e.Meta = append([]KV(nil), rich.Meta...)
+			e.Attachments = append([]BlobRef(nil), rich.Attachments...)
+			f(&e)
+			b, err := e.encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decode(b, testDomain); !errors.Is(err, errSignature) {
+				t.Fatalf("decode = %v, want %v", err, errSignature)
+			}
+		})
+	}
+	tamperV2("profile", func(e *Envelope) { e.Profile = "evil" })
+	tamperV2("thread_root", func(e *Envelope) { e.ThreadRoot[0] ^= 1 })
+	tamperV2("reply_to", func(e *Envelope) { e.ReplyTo[0] ^= 1 })
+	tamperV2("meta", func(e *Envelope) { e.Meta[0].Value = "p9" })
+	tamperV2("attachment", func(e *Envelope) { e.Attachments[0].Size++ })
+
+	// 12 KiB multiline text succeeds under 16 KiB MaxEnvelopeSize.
+	bigText := strings.Repeat("a\n", 6000)
+	big, err := signV2(sk, testDomain, Envelope{Kind: uint8(KindMessage), Seq: 3, Nick: "alice", Text: bigText})
+	if err != nil {
+		t.Fatalf("12 KiB v2 sign failed: %v", err)
+	}
+	bb, err := big.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decode(bb, testDomain); err != nil {
+		t.Fatalf("12 KiB v2 decode failed: %v", err)
+	}
+}
+
+func TestEnvelopeV2Controls(t *testing.T) {
+	sk := testKey(t, 31)
+	for _, bad := range []string{"a\r\nb", "a\x00b", "a\x07b", "a\x1bb", "a\x7fb", "a\u0085b"} {
+		if _, err := signV2(sk, testDomain, Envelope{Kind: uint8(KindMessage), Seq: 1, Nick: "alice", Text: bad, Profile: "p"}); !errors.Is(err, ErrControl) {
+			t.Errorf("signV2(%q) = %v, want %v", bad, err, ErrControl)
+		}
+	}
+	if _, err := signV2(sk, testDomain, Envelope{Kind: uint8(KindMessage), Seq: 1, Nick: "alice", Text: "ok", Profile: "bad profile"}); !errors.Is(err, ErrControl) {
+		t.Errorf("signV2(bad profile) = %v, want %v", err, ErrControl)
+	}
+}
+
+func TestMsgIDDeterministic(t *testing.T) {
+	sk := testKey(t, 32)
+	sender := sk.Public().Bytes()
+	const seq uint64 = 42
+
+	var raw [16 + 32 + 32 + 8]byte
+	copy(raw[0:16], "irciroh/msgid/v2")
+	copy(raw[16:48], testDomain[:])
+	copy(raw[48:80], sender[:])
+	binary.BigEndian.PutUint64(raw[80:88], seq)
+	want := blake3.Sum256(raw[:])
+
+	got := MsgID(testDomain, sender, seq)
+	if got != want {
+		t.Fatalf("MsgID = %x, want %x", got, want)
+	}
+	e := Envelope{Sender: sender, Seq: seq}
+	if e.MsgID(testDomain) != want {
+		t.Fatalf("Envelope.MsgID = %x, want %x", e.MsgID(testDomain), want)
 	}
 }

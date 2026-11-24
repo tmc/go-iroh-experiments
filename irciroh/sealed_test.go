@@ -560,3 +560,76 @@ func TestRecentAdd(t *testing.T) {
 		})
 	}
 }
+
+func TestSealedNoteV3RoundTripAndV2Compat(t *testing.T) {
+	// v2 note decodes cleanly.
+	v2Plain, err := postcard.Marshal(note{
+		Version: noteVersion,
+		Kind:    uint8(KindMessage),
+		Seq:     10,
+		Time:    123456789,
+		Nick:    "alice",
+		Text:    "legacy sealed line",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotV2, err := decodeNote(v2Plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotV2.Version != noteVersion || gotV2.Nick != "alice" || gotV2.Text != "legacy sealed line" || gotV2.Seq != 10 {
+		t.Fatalf("decodeNote(v2) = %+v", gotV2)
+	}
+
+	// v3 note carries Kind, Profile, ThreadRoot, ReplyTo, Meta, Attachments (with AEAD Key), and multiline text.
+	wantV3 := noteV3{
+		Version:    noteVersion3,
+		Kind:       uint8(KindTask),
+		Seq:        11,
+		Time:       123456790,
+		Nick:       "alice",
+		Profile:    "worker-1",
+		ThreadRoot: [32]byte{1, 2, 3},
+		ReplyTo:    [32]byte{4, 5, 6},
+		Text:       "line 1\nline 2\tindented",
+		Meta:       []KV{{Key: "task", Value: "t-1"}},
+		Attachments: []BlobRef{{
+			Hash:      [32]byte{9},
+			Size:      2048,
+			Name:      "artifact.bin",
+			MediaType: "application/octet-stream",
+			Key:       [32]byte{0xaa, 0xbb},
+			Providers: []string{"p1"},
+		}},
+	}
+	v3Plain, err := postcard.Marshal(wantV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotV3, err := decodeNote(v3Plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotV3.Version != noteVersion3 ||
+		gotV3.Kind != wantV3.Kind ||
+		gotV3.Profile != wantV3.Profile ||
+		gotV3.ThreadRoot != wantV3.ThreadRoot ||
+		gotV3.ReplyTo != wantV3.ReplyTo ||
+		gotV3.Text != wantV3.Text ||
+		len(gotV3.Meta) != 1 || gotV3.Meta[0] != wantV3.Meta[0] ||
+		len(gotV3.Attachments) != 1 || gotV3.Attachments[0].Key != wantV3.Attachments[0].Key {
+		t.Fatalf("decodeNote(v3) mismatch:\ngot  %+v\nwant %+v", gotV3, wantV3)
+	}
+
+	// v3 note rejects NUL and CR.
+	badV3 := wantV3
+	badV3.Text = "bad\r\nline"
+	badPlain, err := postcard.Marshal(badV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeNote(badPlain); !errors.Is(err, ErrControl) {
+		t.Fatalf("decodeNote(bad v3) = %v, want %v", err, ErrControl)
+	}
+}
