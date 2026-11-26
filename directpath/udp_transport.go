@@ -16,11 +16,11 @@ import (
 	"github.com/tmc/go-iroh/netaddr"
 )
 
-// UDPTransport is a custom packet transport over one UDP socket.
+// UDPTransport is a custom datagram transport over one UDP socket.
 //
 // It is useful for demonstrating a custom path over an address bound to a
 // particular interface. It does not implement RDMA. Callers must use an RDMA
-// PacketTransport before treating an RDMA inventory entry as available.
+// CustomTransport before treating an RDMA inventory entry as available.
 type UDPTransport struct {
 	id   uint64
 	kind LinkKind
@@ -43,7 +43,7 @@ type UDPTransportStats struct {
 	LastSendError string
 }
 
-var _ iroh.PacketTransport = (*UDPTransport)(nil)
+var _ iroh.CustomTransport = (*UDPTransport)(nil)
 var _ iroh.AdvertisingCustomTransport = (*UDPTransport)(nil)
 
 // NewUDPTransport opens a UDP socket at addr for a link of kind. addr must
@@ -139,8 +139,7 @@ func (t *UDPTransport) LocalCustomAddrs(ctx context.Context) ([]netaddr.CustomAd
 	return []netaddr.CustomAddr{t.local}, nil
 }
 
-// SetEnabled changes whether t advertises its local address. The caller must
-// call [iroh.Endpoint.RefreshAddr] after a change to publish the new set.
+// SetEnabled changes whether t advertises its local address.
 func (t *UDPTransport) SetEnabled(enabled bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -161,22 +160,8 @@ func (t *UDPTransport) Stats() UDPTransportStats {
 	return UDPTransportStats{Sent: t.sent.Load(), Received: t.received.Load(), LastSendError: t.lastSendError}
 }
 
-// Serve adapts packet delivery for CustomTransport callers. Endpoints use
-// ServePackets because UDPTransport implements [iroh.PacketTransport].
+// Serve receives UDP datagrams until ctx is done or the socket closes.
 func (t *UDPTransport) Serve(ctx context.Context, recv func(iroh.CustomDatagram) bool) {
-	t.ServePackets(ctx, func(packet iroh.Packet) bool {
-		defer packet.Free()
-		return recv(iroh.CustomDatagram{
-			Remote:   packet.Remote,
-			Local:    packet.Local,
-			HasLocal: packet.HasLocal,
-			Data:     packet.Data,
-		})
-	})
-}
-
-// ServePackets receives UDP datagrams until ctx is done or the socket closes.
-func (t *UDPTransport) ServePackets(ctx context.Context, recv func(iroh.Packet) bool) {
 	for {
 		if err := t.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 			return
@@ -199,24 +184,19 @@ func (t *UDPTransport) ServePackets(ctx context.Context, recv func(iroh.Packet) 
 			t.putBuffer(buf)
 			continue
 		}
-		packet := iroh.Packet{
+		data := append([]byte(nil), buf[:n]...)
+		t.putBuffer(buf)
+		recv(iroh.CustomDatagram{
 			Remote:   remoteAddr,
 			Local:    t.local,
 			HasLocal: true,
-			Data:     buf[:n],
-			Free:     t.freeBuffer(buf),
-		}
-		recv(packet)
+			Data:     data,
+		})
 	}
 }
 
-// Send sends p to remote.
+// Send sends p to remote without retaining p.
 func (t *UDPTransport) Send(remote netaddr.CustomAddr, local *netaddr.CustomAddr, p []byte) bool {
-	return t.SendPacket(remote, local, p)
-}
-
-// SendPacket sends p to remote without retaining p.
-func (t *UDPTransport) SendPacket(remote netaddr.CustomAddr, local *netaddr.CustomAddr, p []byte) bool {
 	if remote.ID() != t.id || local != nil && local.ID() != t.id {
 		return false
 	}
@@ -257,11 +237,6 @@ func (t *UDPTransport) putBuffer(buf []byte) {
 	t.pool.Put(buf[:cap(buf)])
 }
 
-func (t *UDPTransport) freeBuffer(buf []byte) func() {
-	var once sync.Once
-	return func() { once.Do(func() { t.putBuffer(buf) }) }
-}
-
 func customUDPAddr(id uint64, addr *net.UDPAddr) (netaddr.CustomAddr, error) {
 	if addr == nil || addr.IP == nil || addr.IP.IsUnspecified() || addr.Port == 0 {
 		return netaddr.CustomAddr{}, errors.New("udp transport local address is invalid")
@@ -291,7 +266,6 @@ func parseCustomUDPAddr(addr netaddr.CustomAddr) (*net.UDPAddr, error) {
 
 // UDPTransports is a set of UDP custom transports, one for each link class.
 // Apply updates their advertised address set to match a negotiated selection.
-// Call [iroh.Endpoint.RefreshAddr] after Apply reports a change.
 type UDPTransports map[LinkKind]*UDPTransport
 
 // Apply enables only the transport for selection. A nil selection disables all
@@ -330,8 +304,9 @@ type LinkController struct {
 }
 
 // Reconcile chooses the best mutually available link and updates custom
-// address advertisements. It calls Endpoint.RefreshAddr after an address-set
-// change. The caller is responsible for exchanging inventories with the peer.
+// address advertisements. If Endpoint supports RefreshAddr, it is called after
+// an address-set change. The caller is responsible for exchanging inventories
+// with the peer.
 func (c *LinkController) Reconcile(local, remote Inventory) (*Selection, bool, error) {
 	selection, selectionChanged := c.renegotiator.Reconcile(local, remote)
 	addressesChanged, err := c.Transports.Apply(selection)
@@ -339,7 +314,9 @@ func (c *LinkController) Reconcile(local, remote Inventory) (*Selection, bool, e
 		return selection, false, err
 	}
 	if addressesChanged && c.Endpoint != nil {
-		c.Endpoint.RefreshAddr()
+		if refresher, ok := any(c.Endpoint).(interface{ RefreshAddr() }); ok {
+			refresher.RefreshAddr()
+		}
 	}
 	return selection, selectionChanged || addressesChanged, nil
 }

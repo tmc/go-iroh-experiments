@@ -81,12 +81,11 @@ func listen(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	return receive(ctx, tx, kind, func(packet iroh.Packet) error {
-		defer packet.Free()
+	return receive(ctx, tx, kind, func(packet iroh.CustomDatagram) error {
 		if string(packet.Data) != payload {
 			return fmt.Errorf("unexpected payload %q", packet.Data)
 		}
-		if !tx.SendPacket(packet.Remote, &packet.Local, []byte(payload)) {
+		if !tx.Send(packet.Remote, &packet.Local, []byte(payload)) {
 			return errors.New("send acknowledgement")
 		}
 		return json.NewEncoder(os.Stdout).Encode(result{
@@ -122,13 +121,12 @@ func dial(ctx context.Context, args []string) error {
 	if peer.ID() != tx.ID() {
 		return fmt.Errorf("peer transport id %d, want %d", peer.ID(), tx.ID())
 	}
-	if !tx.SendPacket(peer, nil, []byte(payload)) {
+	if !tx.Send(peer, nil, []byte(payload)) {
 		return errors.New("send probe")
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	return receive(ctx, tx, kind, func(packet iroh.Packet) error {
-		defer packet.Free()
+	return receive(ctx, tx, kind, func(packet iroh.CustomDatagram) error {
 		if packet.Remote.String() != peer.String() {
 			return fmt.Errorf("acknowledgement from %s, want %s", packet.Remote, peer)
 		}
@@ -145,9 +143,9 @@ func dial(ctx context.Context, args []string) error {
 	})
 }
 
-func receive(ctx context.Context, tx *directpath.UDPTransport, kind directpath.LinkKind, handle func(iroh.Packet) error) error {
+func receive(ctx context.Context, tx *directpath.UDPTransport, kind directpath.LinkKind, handle func(iroh.CustomDatagram) error) error {
 	done := make(chan error, 1)
-	go tx.ServePackets(ctx, func(packet iroh.Packet) bool {
+	go tx.Serve(ctx, func(packet iroh.CustomDatagram) bool {
 		select {
 		case done <- handle(packet):
 		case <-ctx.Done():

@@ -638,35 +638,18 @@ func newGate(id uint64) (*gate, error) {
 func (g *gate) Block(blocked bool) { g.blocked.Store(blocked) }
 
 func (g *gate) Send(remote netaddr.CustomAddr, local *netaddr.CustomAddr, p []byte) bool {
-	return g.SendPacket(remote, local, p)
-}
-
-func (g *gate) SendPacket(remote netaddr.CustomAddr, local *netaddr.CustomAddr, p []byte) bool {
 	if g.blocked.Load() {
 		return true
 	}
-	return g.UDPTransport.SendPacket(remote, local, p)
+	return g.UDPTransport.Send(remote, local, p)
 }
 
 func (g *gate) Serve(ctx context.Context, recv func(iroh.CustomDatagram) bool) {
-	g.ServePackets(ctx, func(packet iroh.Packet) bool {
-		defer packet.Free()
-		return recv(iroh.CustomDatagram{
-			Remote:   packet.Remote,
-			Local:    packet.Local,
-			HasLocal: packet.HasLocal,
-			Data:     packet.Data,
-		})
-	})
-}
-
-func (g *gate) ServePackets(ctx context.Context, recv func(iroh.Packet) bool) {
-	g.UDPTransport.ServePackets(ctx, func(packet iroh.Packet) bool {
+	g.UDPTransport.Serve(ctx, func(d iroh.CustomDatagram) bool {
 		if g.blocked.Load() {
-			packet.Free()
 			return true
 		}
-		return recv(packet)
+		return recv(d)
 	})
 }
 

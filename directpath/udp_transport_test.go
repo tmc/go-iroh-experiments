@@ -168,10 +168,6 @@ func TestUDPTransportsRefreshAddr(t *testing.T) {
 	}
 	defer ep.Shutdown(ctx)
 
-	watcher := ep.WatchAddr()
-	if _, err := watcher.Updated(ctx); err != nil {
-		t.Fatal(err)
-	}
 	transports := UDPTransports{AWDL: awdl, Thunderbolt: thunderbolt}
 	changed, err := transports.Apply(&Selection{Kind: Thunderbolt})
 	if err != nil {
@@ -180,11 +176,7 @@ func TestUDPTransportsRefreshAddr(t *testing.T) {
 	if !changed {
 		t.Fatal("Apply did not change the advertised transport set")
 	}
-	ep.RefreshAddr()
-	got, err := watcher.Updated(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := ep.Addr()
 	if hasCustomAddr(got, testTransportID) || !hasCustomAddr(got, testTransportID+1) {
 		t.Fatalf("refreshed custom addresses = %v", got.Addrs())
 	}
@@ -210,10 +202,6 @@ func TestLinkControllerReconcile(t *testing.T) {
 	}
 	defer ep.Shutdown(ctx)
 
-	watcher := ep.WatchAddr()
-	if _, err := watcher.Updated(ctx); err != nil {
-		t.Fatal(err)
-	}
 	controller := LinkController{
 		Endpoint:   ep,
 		Transports: UDPTransports{AWDL: awdl, Thunderbolt: thunderbolt},
@@ -230,10 +218,7 @@ func TestLinkControllerReconcile(t *testing.T) {
 	if !changed || selection == nil || selection.Kind != AWDL {
 		t.Fatalf("first Reconcile = %v, %v, %v", selection, changed, err)
 	}
-	got, err := watcher.Updated(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := ep.Addr()
 	if !hasCustomAddr(got, testTransportID) || hasCustomAddr(got, testTransportID+1) {
 		t.Fatalf("AWDL custom addresses = %v", got.Addrs())
 	}
@@ -246,10 +231,7 @@ func TestLinkControllerReconcile(t *testing.T) {
 	if !changed || selection == nil || selection.Kind != Thunderbolt {
 		t.Fatalf("second Reconcile = %v, %v, %v", selection, changed, err)
 	}
-	got, err = watcher.Updated(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got = ep.Addr()
 	if hasCustomAddr(got, testTransportID) || !hasCustomAddr(got, testTransportID+1) {
 		t.Fatalf("Thunderbolt custom addresses = %v", got.Addrs())
 	}
@@ -259,12 +241,12 @@ func TestUDPTransportRejectsWrongID(t *testing.T) {
 	tx := newTestUDPTransport(t)
 	defer tx.Close()
 	remote := netaddr.NewCustomAddr(testTransportID+1, []byte("127.0.0.1:1"))
-	if tx.SendPacket(remote, nil, []byte("packet")) {
-		t.Fatal("SendPacket accepted a remote address with the wrong id")
+	if tx.Send(remote, nil, []byte("packet")) {
+		t.Fatal("Send accepted a remote address with the wrong id")
 	}
 	local := netaddr.NewCustomAddr(testTransportID+1, []byte("127.0.0.1:1"))
-	if tx.SendPacket(netaddr.NewCustomAddr(testTransportID, []byte("127.0.0.1:1")), &local, []byte("packet")) {
-		t.Fatal("SendPacket accepted a local address with the wrong id")
+	if tx.Send(netaddr.NewCustomAddr(testTransportID, []byte("127.0.0.1:1")), &local, []byte("packet")) {
+		t.Fatal("Send accepted a local address with the wrong id")
 	}
 }
 
@@ -283,15 +265,14 @@ func TestUDPTransportContinuesAfterDrop(t *testing.T) {
 		t.Fatalf("receiver addresses = %v", addrs)
 	}
 	got := make(chan string, 2)
-	go receiver.ServePackets(ctx, func(packet iroh.Packet) bool {
-		defer packet.Free()
-		got <- string(packet.Data)
+	go receiver.Serve(ctx, func(d iroh.CustomDatagram) bool {
+		got <- string(d.Data)
 		return false
 	})
-	if !sender.SendPacket(addrs[0], nil, []byte("drop")) {
+	if !sender.Send(addrs[0], nil, []byte("drop")) {
 		t.Fatal("send dropped packet")
 	}
-	if !sender.SendPacket(addrs[0], nil, []byte("later")) {
+	if !sender.Send(addrs[0], nil, []byte("later")) {
 		t.Fatal("send later packet")
 	}
 	for _, want := range []string{"drop", "later"} {
