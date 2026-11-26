@@ -114,7 +114,8 @@ func runNode(args []string) error {
 	}
 	defer ep.Shutdown(context.Background())
 
-	gg := gossip.NewGossip(ep)
+	// Committed blocks with certificates exceed iroh-gossip's 4 KiB default.
+	gg := gossip.NewGossip(ep, gossip.WithMaxMessageSize(1<<20))
 	router, err := iroh.NewRouter(ep, map[string]iroh.ProtocolHandler{gossip.ALPN: gg.Handler()}, nil)
 	if err != nil {
 		return fmt.Errorf("start router: %w", err)

@@ -34,7 +34,8 @@ func newNetNode(t *testing.T, ctx context.Context, seed int) *netNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gg := gossip.NewGossip(ep)
+	// Committed blocks with certificates exceed iroh-gossip's 4 KiB default.
+	gg := gossip.NewGossip(ep, gossip.WithMaxMessageSize(1<<20))
 	router, err := iroh.NewRouter(ep, map[string]iroh.ProtocolHandler{gossip.ALPN: gg.Handler()}, nil)
 	if err != nil {
 		_ = ep.Shutdown(ctx)
