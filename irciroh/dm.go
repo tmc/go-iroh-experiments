@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"strings"
 	"time"
 
 	"github.com/tmc/go-iroh/iroh"
@@ -75,17 +76,59 @@ func (n *Node) Private() iter.Seq2[Event, error] {
 // for its acknowledgement. addr must address to; the connection's
 // authenticated identity is checked against it.
 func (n *Node) SendPrivate(ctx context.Context, to key.EndpointID, addr netaddr.EndpointAddr, text string) error {
+	_, err := n.SendPrivateV2(ctx, to, addr, text)
+	return err
+}
+
+// SendPrivateV2 delivers a v2 envelope to one peer over a direct QUIC stream
+// with optional structured fields (reply/thread/profile/meta/attachments),
+// waits for its acknowledgement, and returns its deterministic 32-byte [MsgID].
+// When no v2-only fields, kinds, or newlines are used, a backward-compatible
+// v1 envelope is emitted. If the peer rejects a cached 0-RTT session (for
+// example after restarting), SendPrivateV2 retries once on a fresh 1-RTT
+// connection.
+func (n *Node) SendPrivateV2(ctx context.Context, to key.EndpointID, addr netaddr.EndpointAddr, text string, opts ...SendOption) ([32]byte, error) {
 	if addr.ID != to {
-		return fmt.Errorf("send private to %s: address is for %s", to.Short(), addr.ID.Short())
+		return [32]byte{}, fmt.Errorf("send private to %s: address is for %s", to.Short(), addr.ID.Short())
 	}
-	e, err := sign(n.secret(), dmDomain, kindMessage, n.nextSeq(), n.Nick(), text)
+	cfg := sendConfig{kind: KindMessage}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.kind == 0 {
+		cfg.kind = KindMessage
+	}
+	e, err := signV2(n.secret(), dmDomain, Envelope{
+		Kind:        uint8(cfg.kind),
+		Seq:         n.nextSeq(),
+		Nick:        n.Nick(),
+		Profile:     cfg.profile,
+		ThreadRoot:  cfg.threadRoot,
+		ReplyTo:     cfg.replyTo,
+		Text:        text,
+		Meta:        cfg.meta,
+		Attachments: cfg.attachments,
+	})
 	if err != nil {
-		return err
+		return [32]byte{}, err
 	}
 	b, err := e.encode()
 	if err != nil {
-		return err
+		return [32]byte{}, err
 	}
+	if err := retryOn0RTT(ctx, func() error {
+		return n.deliverDMFrame(ctx, to, addr, b)
+	}); err != nil {
+		return [32]byte{}, err
+	}
+	return e.MsgID(dmDomain), nil
+}
+
+// deliverDMFrame dials to, writes one length-prefixed envelope, and waits for
+// its single-byte acknowledgement.
+func (n *Node) deliverDMFrame(ctx context.Context, to key.EndpointID, addr netaddr.EndpointAddr, b []byte) error {
 	conn, err := n.ep.Connect(ctx, addr, ALPN)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", to.Short(), err)
@@ -120,6 +163,21 @@ func (n *Node) SendPrivate(ctx context.Context, to key.EndpointID, addr netaddr.
 		return fmt.Errorf("read ack from %s: got %#02x", to.Short(), reply[0])
 	}
 	return nil
+}
+
+// retryOn0RTT retries fn once when the first attempt fails because a peer
+// rejected a cached 0-RTT QUIC session (e.g. after restarting with fresh TLS
+// session ticket keys).
+func retryOn0RTT(ctx context.Context, fn func() error) error {
+	err := fn()
+	if err == nil || !is0RTTRejected(err) || ctx.Err() != nil {
+		return err
+	}
+	return fn()
+}
+
+func is0RTTRejected(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "0-RTT rejected")
 }
 
 // dmHandler serves private-message connections for a node.
@@ -189,8 +247,12 @@ func (h dmHandler) serve(peer key.EndpointID, stream frameStream) error {
 		return errors.New("stale or replayed frame")
 	}
 
+	evKind := Message
+	if kind(e.Kind) == kindNotice {
+		evKind = Notice
+	}
 	ev := Event{
-		Kind:        Message,
+		Kind:        evKind,
 		From:        Member{ID: peer, Nick: e.Nick, Seen: time.Now()},
 		Text:        e.Text,
 		Time:        e.at(),
