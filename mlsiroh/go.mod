@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/mlsiroh
 go 1.27
 
 require (
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	github.com/tmc/mls v0.0.0-20261001024236-83dcd7f92a23
 )
 

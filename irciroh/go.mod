@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	github.com/tmc/go-iroh-experiments/mlsiroh v0.0.0-20261112011256-ccc42e00d8a4
 	github.com/tmc/mls v0.0.0-20261001024236-83dcd7f92a23
 	lukechampine.com/blake3 v1.4.1

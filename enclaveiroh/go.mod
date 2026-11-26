@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/tmc/apple v0.6.15
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	github.com/tmc/macgo v0.1.4
 	golang.org/x/sys v0.50.0
 )

@@ -6,7 +6,7 @@ require (
 	github.com/ipfs/go-cid v0.6.1
 	github.com/ipld/go-ipld-prime v0.23.0
 	github.com/multiformats/go-multihash v0.2.3
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 )
 
 require (

@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/torrentiroh
 go 1.26.0
 
 require (
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	github.com/tmc/go-iroh-experiments/contentdiscovery v0.0.0-20260820020146-338a3fd7a838
 )
 

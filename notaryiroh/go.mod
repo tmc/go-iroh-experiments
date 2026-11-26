@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/notaryiroh
 go 1.26.0
 
 require (
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	github.com/tmc/go-iroh-experiments/tlogiroh v0.0.0-20260820020146-338a3fd7a838
 	golang.org/x/mod v0.38.0
 	lukechampine.com/blake3 v1.4.1

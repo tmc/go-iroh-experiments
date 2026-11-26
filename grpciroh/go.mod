@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/grpciroh
 go 1.26.0
 
 require (
-	github.com/tmc/go-iroh v0.5.0
+	github.com/tmc/go-iroh v0.5.1
 	google.golang.org/grpc v1.66.2
 	google.golang.org/protobuf v1.34.1
 )
