@@ -70,7 +70,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == TicketPath {
-		g.serveTicket(w)
+		g.serveTicket(w, r)
 		return
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/")
@@ -225,13 +225,18 @@ func (g *Gateway) serveLatest(w http.ResponseWriter, r *http.Request, path strin
 }
 
 // serveTicket serves the swarm ticket, so that goproxy-iroh ticket can
-// print the ticket of a running gateway.
-func (g *Gateway) serveTicket(w http.ResponseWriter) {
+// print the ticket of a running gateway. Passing ?readonly=1 (or true)
+// strips any write capability and returns a read-only mirror ticket.
+func (g *Gateway) serveTicket(w http.ResponseWriter, r *http.Request) {
 	if g.Ticket == nil {
 		http.Error(w, "no ticket", http.StatusNotFound)
 		return
 	}
-	serveBytes(w, "text/plain; charset=UTF-8", []byte(g.Ticket().String()+"\n"))
+	ticket := g.Ticket()
+	if ro := r.URL.Query().Get("readonly"); ro == "1" || ro == "true" {
+		ticket = docs.NewTicket(docs.NewReadCapability(ticket.Capability().NamespaceID()), ticket.Nodes())
+	}
+	serveBytes(w, "text/plain; charset=UTF-8", []byte(ticket.String()+"\n"))
 }
 
 // serveUpstream proxies one request verbatim to the upstream proxy.
@@ -301,7 +306,11 @@ func fetchFiles(ctx context.Context, client *http.Client, upstream string, mv mo
 
 // publish stores files in the swarm and announces the new version.
 // Publishing is best effort: the request it came from is already answered.
+// Read-only mirrors skip publishing silently.
 func (g *Gateway) publish(ctx context.Context, mv module.Version, files Files) {
+	if g.Node.ReadOnly() {
+		return
+	}
 	hash, err := g.Node.Publish(ctx, mv, files)
 	if err != nil {
 		g.logf("publish %s: %v", mv, err)

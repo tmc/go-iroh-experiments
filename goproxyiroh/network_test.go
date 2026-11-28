@@ -273,7 +273,7 @@ func TestNetworkTwoGateways(t *testing.T) {
 // held reports whether the node holds one file of a version in its own blob
 // store, without asking a peer.
 func held(ctx context.Context, n *Node, mv module.Version, which File) error {
-	hash, ok := indexLookup(n.doc, n.ns.ID(), mv)
+	hash, ok := indexLookup(n.doc, n.Namespace(), mv)
 	if !ok {
 		return ErrNotFound
 	}

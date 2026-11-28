@@ -18,6 +18,9 @@ import (
 // ErrNotFound reports a module version the swarm does not hold.
 var ErrNotFound = errors.New("goproxyiroh: version not in swarm")
 
+// ErrReadOnly reports an attempt to publish through a read-only mirror node.
+var ErrReadOnly = errors.New("goproxyiroh: read-only node")
+
 // A BlobGetter fetches the content of one blob by hash from swarm peers.
 // Implementations must return the full verified blob bytes or an error.
 type BlobGetter func(ctx context.Context, hash blobs.Hash) ([]byte, error)
@@ -96,11 +99,13 @@ func getBlob(ctx context.Context, dial func(context.Context, netaddr.EndpointAdd
 //
 // A Node is safe for concurrent use.
 type Node struct {
-	store  blobs.Store
-	doc    *docs.MemoryStore
-	ns     docs.NamespaceSecret
-	author docs.Author
-	get    BlobGetter
+	store    blobs.Store
+	doc      *docs.MemoryStore
+	nsID     docs.NamespaceID
+	ns       docs.NamespaceSecret
+	canWrite bool
+	author   docs.Author
+	get      BlobGetter
 
 	mu    sync.Mutex
 	hints map[module.Version]Published
@@ -120,12 +125,30 @@ func NewNode(store blobs.Store, doc *docs.MemoryStore, ns docs.NamespaceSecret, 
 		return nil, fmt.Errorf("goproxyiroh: generate author: %w", err)
 	}
 	return &Node{
-		store:  store,
-		doc:    doc,
-		ns:     ns,
-		author: author,
-		get:    get,
-		hints:  make(map[module.Version]Published),
+		store:    store,
+		doc:      doc,
+		nsID:     ns.ID(),
+		ns:       ns,
+		canWrite: true,
+		author:   author,
+		get:      get,
+		hints:    make(map[module.Version]Published),
+	}, nil
+}
+
+// NewReadOnlyNode returns a mirror node that syncs and serves modules from
+// namespace ns without write capability. Calling [Node.Publish] on a
+// read-only node returns [ErrReadOnly].
+func NewReadOnlyNode(store blobs.Store, doc *docs.MemoryStore, ns docs.NamespaceID, get BlobGetter) (*Node, error) {
+	if store == nil || doc == nil {
+		return nil, errors.New("goproxyiroh: nil store or doc")
+	}
+	return &Node{
+		store: store,
+		doc:   doc,
+		nsID:  ns,
+		get:   get,
+		hints: make(map[module.Version]Published),
 	}, nil
 }
 
@@ -153,24 +176,41 @@ func (n *Node) Blobs() blobs.Store { return n.store }
 func (n *Node) Doc() *docs.MemoryStore { return n.doc }
 
 // Namespace returns the index namespace the swarm shares.
-func (n *Node) Namespace() docs.NamespaceID { return n.ns.ID() }
+func (n *Node) Namespace() docs.NamespaceID { return n.nsID }
+
+// ReadOnly reports whether the node lacks write capability to the index.
+func (n *Node) ReadOnly() bool { return !n.canWrite }
 
 // Ticket returns a doc ticket that lets another gateway join the swarm,
-// listing addrs as sync peers. The ticket carries the namespace secret:
-// every gateway is a writer, so anyone holding a ticket can publish
-// versions, which the go command verifies against go.sum regardless.
+// listing addrs as sync peers. For a writable node the ticket carries the
+// namespace secret so the joining peer can publish versions; for a read-only
+// node it returns a read-only ticket (see [Node.ReadOnlyTicket]).
 func (n *Node) Ticket(addrs []netaddr.EndpointAddr) docs.DocTicket {
+	if !n.canWrite {
+		return n.ReadOnlyTicket(addrs)
+	}
 	return docs.NewTicket(docs.NewWriteCapability(n.ns), addrs)
 }
 
+// ReadOnlyTicket returns a doc ticket carrying only the namespace ID,
+// allowing another gateway to sync the index and fetch verified module blobs
+// without gaining write capability to the index.
+func (n *Node) ReadOnlyTicket(addrs []netaddr.EndpointAddr) docs.DocTicket {
+	return docs.NewTicket(docs.NewReadCapability(n.nsID), addrs)
+}
+
 // Topic returns the gossip topic of the node's swarm.
-func (n *Node) Topic() gossip.TopicID { return TopicID(n.ns.ID()) }
+func (n *Node) Topic() gossip.TopicID { return TopicID(n.nsID) }
 
 // Publish stores the three files of mv as blobs, ties them together with a
 // bundle blob, records the bundle in the index, and returns its hash.
 // Publishing a version twice is harmless: the blobs are content-addressed
 // and the index entry is rewritten with the same value.
+// Calling Publish on a read-only node returns [ErrReadOnly].
 func (n *Node) Publish(ctx context.Context, mv module.Version, files Files) (blobs.Hash, error) {
+	if !n.canWrite {
+		return blobs.Hash{}, fmt.Errorf("goproxyiroh: publish %s: %w", mv, ErrReadOnly)
+	}
 	if !indexable(mv) {
 		return blobs.Hash{}, fmt.Errorf("goproxyiroh: publish %s: not a canonical module version", mv)
 	}
@@ -206,7 +246,7 @@ func (n *Node) Publish(ctx context.Context, mv module.Version, files Files) (blo
 // Bundle returns the bundle hash recorded for mv, from the index or, for a
 // version announced on gossip but not yet synced, from an announcement.
 func (n *Node) Bundle(mv module.Version) (blobs.Hash, bool) {
-	if hash, ok := indexLookup(n.doc, n.ns.ID(), mv); ok {
+	if hash, ok := indexLookup(n.doc, n.nsID, mv); ok {
 		return hash, true
 	}
 	n.mu.Lock()
@@ -233,7 +273,7 @@ func (n *Node) Provider(mv module.Version) (key.EndpointID, bool) {
 // authoritative for what the swarm holds, and an announcement only shortcuts
 // the wait for the next sync.
 func (n *Node) Versions(path string) []string {
-	return indexVersions(n.doc, n.ns.ID(), path)
+	return indexVersions(n.doc, n.nsID, path)
 }
 
 // File returns one file of mv, fetching it from a peer and storing it

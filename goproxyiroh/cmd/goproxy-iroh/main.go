@@ -57,7 +57,7 @@ import (
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
 	goproxy-iroh serve [-listen addr] [-store dir] [-upstream url] [-ticket t] [-offline] [-bind addr]
-	goproxy-iroh ticket [-gateway url]
+	goproxy-iroh ticket [-gateway url] [-readonly]
 	goproxy-iroh push -ticket t [-upstream url] [-bind addr] module@version...
 `)
 	os.Exit(2)
@@ -104,19 +104,25 @@ func runServe(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	namespace, bootstrap, err := swarmKeys(*ticketArg, *dir)
+	nsID, namespace, canWrite, bootstrap, err := swarmKeys(*ticketArg, *dir)
 	if err != nil {
 		return err
 	}
-	n, err := bindNode(ctx, *bind, store, doc, namespace.ID())
+	n, err := bindNode(ctx, *bind, store, doc, nsID)
 	if err != nil {
 		return err
 	}
 	defer n.shutdown()
 
-	node, err := goproxyiroh.NewNode(store, doc, namespace, goproxyiroh.PeerBlobGetter(n.ep, func() []netaddr.EndpointAddr {
+	getter := goproxyiroh.PeerBlobGetter(n.ep, func() []netaddr.EndpointAddr {
 		return bootstrap
-	}))
+	})
+	var node *goproxyiroh.Node
+	if canWrite {
+		node, err = goproxyiroh.NewNode(store, doc, namespace, getter)
+	} else {
+		node, err = goproxyiroh.NewReadOnlyNode(store, doc, nsID, getter)
+	}
 	if err != nil {
 		return err
 	}
@@ -136,6 +142,7 @@ func runServe(ctx context.Context, args []string) error {
 	go node.Follow(ctx, topic)
 
 	ticket := node.Ticket([]netaddr.EndpointAddr{n.addr()})
+	roTicket := node.ReadOnlyTicket([]netaddr.EndpointAddr{n.addr()})
 	server := &http.Server{
 		Addr: *listen,
 		Handler: &goproxyiroh.Gateway{
@@ -151,7 +158,13 @@ func runServe(ctx context.Context, args []string) error {
 	fmt.Printf("serving the GOPROXY protocol on http://%s\n", *listen)
 	fmt.Printf("  GOPROXY=http://%s\n", *listen)
 	fmt.Printf("  iroh endpoint: %v\n", n.addr())
-	fmt.Printf("  swarm ticket: %s\n", ticket)
+	if node.ReadOnly() {
+		fmt.Printf("  mode: read-only mirror\n")
+		fmt.Printf("  read-only ticket: %s\n", roTicket)
+	} else {
+		fmt.Printf("  swarm ticket: %s\n", ticket)
+		fmt.Printf("  read-only ticket: %s\n", roTicket)
+	}
 
 	errc := make(chan error, 1)
 	go func() { errc <- server.ListenAndServe() }()
@@ -168,8 +181,13 @@ func runServe(ctx context.Context, args []string) error {
 func runTicket(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("ticket", flag.ExitOnError)
 	gateway := fs.String("gateway", "http://127.0.0.1:8090", "gateway to ask")
+	readOnly := fs.Bool("readonly", false, "request a read-only mirror ticket")
 	fs.Parse(args)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(*gateway, "/")+goproxyiroh.TicketPath, nil)
+	u := strings.TrimSuffix(*gateway, "/") + goproxyiroh.TicketPath
+	if *readOnly {
+		u += "?readonly=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
 	}
@@ -281,32 +299,35 @@ func openStores(dir string) (blobs.Store, *docs.MemoryStore, error) {
 	return store, doc, nil
 }
 
-// swarmKeys returns the index namespace to write in and the peers to sync
-// and fetch from: the ones the ticket names, or a namespace of the
-// gateway's own when it has no ticket. A gateway that starts a swarm and
-// keeps a store keeps the namespace too, so restarting it does not strand
-// the gateways that joined.
-func swarmKeys(ticketArg, dir string) (docs.NamespaceSecret, []netaddr.EndpointAddr, error) {
+// swarmKeys returns the index namespace, optional write secret, whether the
+// node can publish, and the peers to sync and fetch from. A read-only ticket
+// joins the swarm as a mirror without write capability. A gateway that starts
+// a swarm and keeps a store keeps the namespace too, so restarting it does not
+// strand the gateways that joined.
+func swarmKeys(ticketArg, dir string) (docs.NamespaceID, docs.NamespaceSecret, bool, []netaddr.EndpointAddr, error) {
 	if ticketArg != "" {
 		ticket, err := docs.ParseTicket(ticketArg)
 		if err != nil {
-			return docs.NamespaceSecret{}, nil, fmt.Errorf("parse ticket: %w", err)
+			return docs.NamespaceID{}, docs.NamespaceSecret{}, false, nil, fmt.Errorf("parse ticket: %w", err)
 		}
-		namespace, ok := ticket.Capability().Secret()
-		if !ok {
-			return docs.NamespaceSecret{}, nil, errors.New("ticket carries no write capability")
+		cap := ticket.Capability()
+		if secret, ok := cap.Secret(); ok {
+			return secret.ID(), secret, true, ticket.Nodes(), nil
 		}
-		return namespace, ticket.Nodes(), nil
+		return cap.NamespaceID(), docs.NamespaceSecret{}, false, ticket.Nodes(), nil
 	}
 	if dir == "" {
 		namespace, err := docs.GenerateNamespaceSecret()
 		if err != nil {
-			return docs.NamespaceSecret{}, nil, fmt.Errorf("generate namespace: %w", err)
+			return docs.NamespaceID{}, docs.NamespaceSecret{}, false, nil, fmt.Errorf("generate namespace: %w", err)
 		}
-		return namespace, nil, nil
+		return namespace.ID(), namespace, true, nil, nil
 	}
 	namespace, err := namespaceFile(filepath.Join(dir, "namespace.key"))
-	return namespace, nil, err
+	if err != nil {
+		return docs.NamespaceID{}, docs.NamespaceSecret{}, false, nil, err
+	}
+	return namespace.ID(), namespace, true, nil, nil
 }
 
 // namespaceFile returns the namespace secret stored in path, generating and
