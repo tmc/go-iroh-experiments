@@ -2,9 +2,9 @@
 //
 // Usage:
 //
-//	goproxy-iroh serve [-listen addr] [-store dir] [-upstream url] [-ticket t] [-offline] [-bind addr]
-//	goproxy-iroh ticket [-gateway url]
-//	goproxy-iroh push -ticket t [-upstream url] [-bind addr] module@version...
+//	goproxy-iroh serve [-listen addr] [-store dir] [-max-bytes n] [-upstream url] [-ticket t] [-offline] [-mdns] [-bind addr]
+//	goproxy-iroh ticket [-gateway url] [-readonly]
+//	goproxy-iroh push -ticket t [-upstream url] [-mdns] [-bind addr] module@version...
 //
 // Serve runs a gateway: it speaks the GOPROXY protocol on -listen, answers
 // from the swarm when it can, falls back to the -upstream proxy when it
@@ -49,6 +49,7 @@ import (
 	"github.com/tmc/go-iroh/docs"
 	"github.com/tmc/go-iroh/gossip"
 	"github.com/tmc/go-iroh/iroh"
+	"github.com/tmc/go-iroh/iroh/mdns"
 	"github.com/tmc/go-iroh/key"
 	"github.com/tmc/go-iroh/netaddr"
 	"golang.org/x/mod/module"
@@ -56,9 +57,9 @@ import (
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
-	goproxy-iroh serve [-listen addr] [-store dir] [-max-bytes n] [-upstream url] [-ticket t] [-offline] [-bind addr]
+	goproxy-iroh serve [-listen addr] [-store dir] [-max-bytes n] [-upstream url] [-ticket t] [-offline] [-mdns] [-bind addr]
 	goproxy-iroh ticket [-gateway url] [-readonly]
-	goproxy-iroh push -ticket t [-upstream url] [-bind addr] module@version...
+	goproxy-iroh push -ticket t [-upstream url] [-mdns] [-bind addr] module@version...
 `)
 	os.Exit(2)
 }
@@ -95,6 +96,7 @@ func runServe(ctx context.Context, args []string) error {
 	upstream := fs.String("upstream", goproxyiroh.DefaultUpstream, "proxy to fall back to")
 	ticketArg := fs.String("ticket", "", "ticket of the swarm to join (default: start a new one)")
 	offline := fs.Bool("offline", false, "serve the swarm alone, never contacting the upstream proxy")
+	enableMDNS := fs.Bool("mdns", false, "advertise and discover peers on the local network via mDNS")
 	bind := fs.String("bind", "[::1]:0", "UDP address to bind")
 	fs.Parse(args)
 	if *offline {
@@ -110,7 +112,7 @@ func runServe(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := bindNode(ctx, *bind, store, doc, nsID)
+	n, err := bindNode(ctx, *bind, *enableMDNS, store, doc, nsID)
 	if err != nil {
 		return err
 	}
@@ -214,6 +216,7 @@ func runPush(ctx context.Context, args []string) error {
 	dir := fs.String("store", "", "directory to keep blobs and the index in (default: memory only)")
 	upstream := fs.String("upstream", goproxyiroh.DefaultUpstream, "proxy to fetch the versions from")
 	ticketArg := fs.String("ticket", "", "ticket of the swarm to publish into (required)")
+	enableMDNS := fs.Bool("mdns", false, "advertise and discover peers on the local network via mDNS")
 	bind := fs.String("bind", "[::1]:0", "UDP address to bind")
 	fs.Parse(args)
 	if *ticketArg == "" {
@@ -244,7 +247,7 @@ func runPush(ctx context.Context, args []string) error {
 	if !ok {
 		return errors.New("push: ticket carries no write capability")
 	}
-	n, err := bindNode(ctx, *bind, store, doc, namespace.ID())
+	n, err := bindNode(ctx, *bind, *enableMDNS, store, doc, namespace.ID())
 	if err != nil {
 		return err
 	}
@@ -381,14 +384,31 @@ type node struct {
 	router *iroh.Router
 }
 
-func bindNode(ctx context.Context, bind string, store blobs.Store, doc *docs.MemoryStore, namespace docs.NamespaceID) (*node, error) {
+func bindNode(ctx context.Context, bind string, enableMDNS bool, store blobs.Store, doc *docs.MemoryStore, namespace docs.NamespaceID) (*node, error) {
 	addr, err := netip.ParseAddrPort(bind)
 	if err != nil {
 		return nil, fmt.Errorf("parse bind address %q: %w", bind, err)
 	}
-	ep, err := iroh.Bind(ctx, iroh.WithBindAddr(addr))
+	sk, err := key.GenerateSecretKey()
+	if err != nil {
+		return nil, fmt.Errorf("generate endpoint key: %w", err)
+	}
+	opts := []iroh.Option{
+		iroh.WithSecretKey(sk),
+		iroh.WithBindAddr(addr),
+	}
+	var mdnsDisc *mdns.Discovery
+	if enableMDNS {
+		var lookup *iroh.AddressLookupServices
+		mdnsDisc, lookup = goproxyiroh.StartMDNS(ctx, sk.Public().EndpointID(), goproxyiroh.MDNSOptions{})
+		opts = append(opts, iroh.WithAddressLookup(lookup))
+	}
+	ep, err := iroh.Bind(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("bind endpoint: %w", err)
+	}
+	if mdnsDisc != nil {
+		goproxyiroh.PublishEndpointMDNS(mdnsDisc, ep)
 	}
 	gg := gossip.NewGossip(ep)
 	handlers := map[string]iroh.ProtocolHandler{
