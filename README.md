@@ -17,14 +17,12 @@ go-iroh enables.
 | `contentdiscovery` | tracker overlay for announcing and finding content providers (ALPN `n0/tracker/1`) |
 | `s3baostore` | iroh-blobs provider backed by a remote S3/HTTP object store |
 | `dagsync` | IPLD DAG synchronization over iroh (ALPN `DAG_SYNC/1`) |
-| `h3iroh` | HTTP/3 connection adapter over an iroh connection |
 
 ## Original experiments
 
 | Module | Purpose |
 |---|---|
 | `agreementiroh` | toy Algorand over iroh: stake-weighted VRF sortition draws a committee that runs BA* over gossip to agree on `tlogiroh` checkpoints |
-| `bountyiroh` | signed, content-addressed contract and event vocabulary for public research bounties |
 | `directpath` | direct-only QUIC path probe for cross-host and dual-stack go-iroh validation |
 | `dtrain` | distributed-training collectives (AllReduce, broadcast, barrier) over a gossip group (ALPN `/dtrain/1`) |
 | `enclaveiroh` | custody an iroh endpoint's identity in the Apple Secure Enclave inside a hardened process |
@@ -35,7 +33,7 @@ go-iroh enables.
 | `notaryiroh` | peer-to-peer replication of the macOS software-trust pipeline (`codesign`, `notarytool`, `stapler`, Gatekeeper, revocation) over iroh |
 | `sigstoreiroh` | mirror and serve a C2SP `tlog-tiles` transparency log (default Rekor v2) from an iroh swarm |
 | `sortitioniroh` | verifiable committee selection over iroh via a roster-VRF beacon and deterministic epoch draws |
-| `sumdbiroh` | design document for hosting the Go checksum database on iroh (design only, no `go.mod` yet) |
+| `sumdbiroh` | decentralized `sum.golang.org` mirror and tile cache over iroh |
 | `timeiroh` | decentralized swarm clocks over iroh, pinning wall-clock and log time together |
 | `tlogiroh` | distributed transparency log: sumdb/tlog tiles as iroh blobs, gossiped note-signed checkpoints, witness K-of-N cosigning |
 | `torrentiroh` | swarm an iroh collection from partial peers using fixed-size blob pieces, BLAKE3 manifests, and magnet URIs |
@@ -62,11 +60,11 @@ checkout of `go-iroh`. It is intentionally not committed, since it carries a
 local `replace` directive. Create it locally with:
 
 ```sh
-go work init ./agreementiroh ./bountyiroh ./contentdiscovery ./dagsync \
-    ./directpath ./dtrain ./enclaveiroh ./goproxyiroh ./grpciroh ./h3iroh \
+go work init ./agreementiroh ./contentdiscovery ./dagsync \
+    ./directpath ./dtrain ./enclaveiroh ./goproxyiroh ./grpciroh \
     ./irciroh ./mlsiroh ./notaryiroh ./pkarrnaming \
-    ./s3baostore ./sigstoreiroh ./sortitioniroh ./timeiroh ./tlogiroh \
-    ./torrentiroh ./wasmrelay ./x402iroh ./xetstore
+    ./s3baostore ./sigstoreiroh ./sortitioniroh ./sumdbiroh ./timeiroh \
+    ./tlogiroh ./torrentiroh ./wasmrelay ./x402iroh ./xetstore
 go work edit -replace github.com/tmc/go-iroh=../go-iroh   # optional, for local go-iroh work
 go work edit -replace github.com/tmc/x402=../x402         # optional, for local x402 work
 ```
