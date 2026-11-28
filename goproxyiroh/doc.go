@@ -54,17 +54,29 @@
 // a version before the index has synced; doc sync remains authoritative for
 // what the swarm holds.
 //
+// # Access and Caching
+//
+// A swarm ticket ([Node.Ticket]) carries the namespace secret so peers can
+// publish newly fetched versions. For consumers that should only verify and
+// fetch modules without write access to the index, [Node.ReadOnlyTicket]
+// issues a read-only capability and [NewReadOnlyNode] runs a read-only mirror.
+//
+// On disk, [NewCache] wraps a [blobs.FSStore] with a bounded LRU byte budget,
+// untagging least-recently-used blobs and running [blobs.FSStore.GC] when the
+// cache exceeds its limit. Local networks can enable zero-config peer
+// resolution via [StartMDNS] and [PublishEndpointMDNS].
+//
 // # Non-goals
 //
 // Serving the checksum database from the swarm: /sumdb/ requests are passed
 // through to the upstream proxy verbatim, and a sibling experiment covers
-// the database itself. Authorization and private modules: a swarm ticket
-// carries the namespace secret, so anyone who has one may publish.
-// Garbage collection and quotas: a gateway keeps everything it fetches.
-// GOPROXY list semantics: a gateway falls back to a single upstream URL,
-// not a "," or "|" separated list. GOPRIVATE, GONOSUMDB, and GONOSUMCHECK:
-// the go command owns those and never asks the proxy about a module they
-// exclude. Incentives for mirroring: a gateway mirrors because it fetched,
-// not because it was paid. Streaming: responses are buffered whole, since
-// the protocol has no partial content.
+// the database itself. Private-module authentication: read-only tickets
+// separate write capability from read capability, while module contents
+// remain readable to anyone holding the namespace ID. GOPROXY list semantics:
+// a gateway falls back to a single upstream URL, not a "," or "|" separated
+// list. GOPRIVATE, GONOSUMDB, and GONOSUMCHECK: the go command owns those
+// and never asks the proxy about a module they exclude. Incentives for
+// mirroring: a gateway mirrors because it fetched, not because it was paid.
+// Streaming: responses are buffered whole, since the protocol has no partial
+// content.
 package goproxyiroh

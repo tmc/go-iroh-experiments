@@ -1,9 +1,12 @@
 package goproxyiroh_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/tmc/go-iroh-experiments/goproxyiroh"
 	"github.com/tmc/go-iroh/blobs"
@@ -64,4 +67,57 @@ func Example() {
 	// module example.com/a
 	//
 	// go 1.26
+}
+
+func ExampleNode_ReadOnlyTicket() {
+	ctx := context.Background()
+	writer, err := goproxyiroh.NewSwarm()
+	if err != nil {
+		log.Fatal(err)
+	}
+	roTicket := writer.ReadOnlyTicket(nil)
+	store, err := blobs.NewMemStore()
+	if err != nil {
+		log.Fatal(err)
+	}
+	mirror, err := goproxyiroh.NewReadOnlyNode(store, docs.NewMemoryStore(), roTicket.Capability().NamespaceID(), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = mirror.Publish(ctx, module.Version{Path: "example.com/a", Version: "v1.0.0"}, goproxyiroh.Files{
+		Info: []byte(`{"Version":"v1.0.0"}`),
+		Mod:  []byte("module example.com/a\n"),
+		Zip:  []byte("zip"),
+	})
+	fmt.Println(mirror.ReadOnly(), errors.Is(err, goproxyiroh.ErrReadOnly))
+	// Output:
+	// true true
+}
+
+func ExampleNewCache() {
+	dir, err := os.MkdirTemp("", "goproxyiroh-cache-*")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	fs, err := blobs.NewFSStore(dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer fs.Close()
+
+	cache, err := goproxyiroh.NewCache(fs, 200)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, b := range []byte{'a', 'b', 'c'} {
+		if _, err := blobs.WriteBlob(ctx, cache, bytes.Repeat([]byte{b}, 100)); err != nil {
+			log.Fatal(err)
+		}
+	}
+	fmt.Println(cache.Len(), cache.Bytes())
+	// Output:
+	// 2 200
 }

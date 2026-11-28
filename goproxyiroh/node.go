@@ -1,10 +1,13 @@
 package goproxyiroh
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tmc/go-iroh/blobs"
 	"github.com/tmc/go-iroh/docs"
@@ -25,11 +28,58 @@ var ErrReadOnly = errors.New("goproxyiroh: read-only node")
 // Implementations must return the full verified blob bytes or an error.
 type BlobGetter func(ctx context.Context, hash blobs.Hash) ([]byte, error)
 
+const (
+	defaultParallelThreshold = 64 << 10  // 64 KiB
+	defaultParallelRangeSize = 256 << 10 // 256 KiB (multiple of blobs.ChunkSize)
+	defaultParallelism       = 4
+	defaultParallelRetries   = 1
+)
+
+// PeerBlobGetterOptions configures chunked and parallel blob fetching in
+// [PeerBlobGetterWithOptions]. Zero values select sensible defaults.
+type PeerBlobGetterOptions struct {
+	// ParallelThreshold is the minimum blob size in bytes to fetch with
+	// [blobs.DownloadBlobParallel]. Smaller blobs use [blobs.DownloadBlobChunks].
+	ParallelThreshold uint64
+
+	// RangeSize is the chunk-aligned byte range per parallel worker.
+	// Must be a multiple of [blobs.ChunkSize] when non-zero.
+	RangeSize uint64
+
+	// Parallelism is the maximum number of concurrent range streams.
+	Parallelism int
+
+	// Retries is the per-range retry count after the first attempt.
+	Retries int
+}
+
 // PeerBlobGetter returns a BlobGetter that fetches blobs over the iroh
 // blobs protocol, trying the addresses peers reports in order and reusing
-// one connection per address. peers is called for each fetch, so a caller
-// may grow the peer set as the swarm changes.
+// one connection per address. Small blobs are fetched with verified
+// [blobs.DownloadBlobChunks] and larger blobs (such as module zips) are
+// fetched in parallel across available peers with [blobs.DownloadBlobParallel].
+// peers is called for each fetch, so a caller may grow the peer set as the
+// swarm changes.
 func PeerBlobGetter(ep *iroh.Endpoint, peers func() []netaddr.EndpointAddr) BlobGetter {
+	return PeerBlobGetterWithOptions(ep, peers, PeerBlobGetterOptions{})
+}
+
+// PeerBlobGetterWithOptions is like [PeerBlobGetter] with explicit chunked and
+// parallel download tuning.
+func PeerBlobGetterWithOptions(ep *iroh.Endpoint, peers func() []netaddr.EndpointAddr, opts PeerBlobGetterOptions) BlobGetter {
+	if opts.ParallelThreshold == 0 {
+		opts.ParallelThreshold = defaultParallelThreshold
+	}
+	if opts.RangeSize == 0 {
+		opts.RangeSize = defaultParallelRangeSize
+	}
+	if opts.Parallelism <= 0 {
+		opts.Parallelism = defaultParallelism
+	}
+	if opts.Retries <= 0 {
+		opts.Retries = defaultParallelRetries
+	}
+
 	var mu sync.Mutex
 	conns := make(map[key.EndpointID]*iroh.Conn)
 	dial := func(ctx context.Context, addr netaddr.EndpointAddr) (*iroh.Conn, error) {
@@ -50,44 +100,121 @@ func PeerBlobGetter(ep *iroh.Endpoint, peers func() []netaddr.EndpointAddr) Blob
 		defer mu.Unlock()
 		delete(conns, id)
 	}
+	openPeer := func(ctx context.Context, addr netaddr.EndpointAddr) (blobs.BidiStream, error) {
+		conn, err := dial(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		stream, err := conn.OpenStreamSync(ctx)
+		if err != nil {
+			forget(addr.ID)
+			return nil, fmt.Errorf("goproxyiroh: open blob stream: %w", err)
+		}
+		return stream, nil
+	}
+
 	return func(ctx context.Context, hash blobs.Hash) ([]byte, error) {
 		addrs := peers()
 		if len(addrs) == 0 {
 			return nil, fmt.Errorf("goproxyiroh: no peers for blob %v", hash)
 		}
-		var err error
+
+		// Probe the verified size and chunk 0 in a single round trip.
+		var head bytes.Buffer
+		var size uint64
+		var probedAddr netaddr.EndpointAddr
+		var lastErr error
+		probed := false
 		for _, addr := range addrs {
-			var data []byte
-			data, err = getBlob(ctx, dial, forget, addr, hash)
-			if err == nil {
-				return data, nil
+			head.Reset()
+			stream, err := openPeer(ctx, addr)
+			if err != nil {
+				lastErr = err
+				if ctx.Err() != nil {
+					break
+				}
+				continue
 			}
+			size, err = blobs.DownloadBlobChunks(ctx, stream, hash, blobs.RangeChunks(0, 1), &head)
+			if err == nil {
+				probedAddr = addr
+				probed = true
+				break
+			}
+			forget(addr.ID)
+			lastErr = fmt.Errorf("goproxyiroh: probe blob %v from %v: %w", hash, addr.ID.Short(), err)
 			if ctx.Err() != nil {
 				break
 			}
 		}
-		return nil, err
+		if !probed {
+			return nil, lastErr
+		}
+		if size <= uint64(head.Len()) {
+			out := make([]byte, size)
+			copy(out, head.Bytes()[:size])
+			return out, nil
+		}
+
+		// Blobs above ParallelThreshold download verified ranges in parallel,
+		// striping across all available peers.
+		if size > opts.ParallelThreshold {
+			buf := make([]byte, size)
+			var next atomic.Uint64
+			open := func(ctx context.Context) (blobs.BidiStream, error) {
+				start := int(next.Add(1)-1) % len(addrs)
+				var err error
+				for i := range addrs {
+					addr := addrs[(start+i)%len(addrs)]
+					var s blobs.BidiStream
+					s, err = openPeer(ctx, addr)
+					if err == nil {
+						return s, nil
+					}
+					if ctx.Err() != nil {
+						break
+					}
+				}
+				return nil, err
+			}
+			if err := blobs.DownloadBlobParallel(ctx, open, hash, &sliceWriterAt{buf: buf}, blobs.ParallelDownloadOptions{
+				Size:        size,
+				RangeSize:   opts.RangeSize,
+				Parallelism: opts.Parallelism,
+				Retries:     opts.Retries,
+			}); err != nil {
+				return nil, fmt.Errorf("goproxyiroh: parallel download %v: %w", hash, err)
+			}
+			return buf, nil
+		}
+
+		// Medium blobs fetch the remaining chunks without re-transferring chunk 0.
+		var tail bytes.Buffer
+		tail.Grow(int(size) - head.Len())
+		stream, err := openPeer(ctx, probedAddr)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := blobs.DownloadBlobChunks(ctx, stream, hash, blobs.RangeChunksFrom(1), &tail); err != nil {
+			forget(probedAddr.ID)
+			return nil, fmt.Errorf("goproxyiroh: download blob %v from %v: %w", hash, probedAddr.ID.Short(), err)
+		}
+		out := make([]byte, 0, size)
+		out = append(out, head.Bytes()...)
+		out = append(out, tail.Bytes()...)
+		return out, nil
 	}
 }
 
-// getBlob fetches one blob from one peer, dropping the cached connection on
-// failure so the next attempt redials.
-func getBlob(ctx context.Context, dial func(context.Context, netaddr.EndpointAddr) (*iroh.Conn, error), forget func(key.EndpointID), addr netaddr.EndpointAddr, hash blobs.Hash) ([]byte, error) {
-	conn, err := dial(ctx, addr)
-	if err != nil {
-		return nil, err
+type sliceWriterAt struct {
+	buf []byte
+}
+
+func (w *sliceWriterAt) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || off+int64(len(p)) > int64(len(w.buf)) {
+		return 0, io.ErrShortWrite
 	}
-	stream, err := conn.OpenStreamSync(ctx)
-	if err != nil {
-		forget(addr.ID)
-		return nil, fmt.Errorf("goproxyiroh: open blob stream: %w", err)
-	}
-	data, err := blobs.GetBlobBytes(ctx, stream, hash)
-	if err != nil {
-		forget(addr.ID)
-		return nil, fmt.Errorf("goproxyiroh: get blob %v from %v: %w", hash, addr.ID.Short(), err)
-	}
-	return data, nil
+	return copy(w.buf[off:], p), nil
 }
 
 // A Node is one member of a goproxyiroh swarm: a blob store holding module
