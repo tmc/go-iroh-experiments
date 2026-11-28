@@ -28,7 +28,6 @@ go-iroh enables.
 | `enclaveiroh` | custody an iroh endpoint's identity in the Apple Secure Enclave inside a hardened process |
 | `goproxyiroh` | serve the Go module proxy protocol from an iroh swarm with upstream fallback to `proxy.golang.org` |
 | `grpciroh` | run unmodified gRPC services over an iroh QUIC connection (ALPN `grpc/iroh/1`) |
-| `irciroh` | serverless IRC: channels are gossip swarms, sealed channels are MLS groups, and a local bridge serves unmodified IRC clients |
 | `mlsiroh` | MLS delivery and authentication over iroh: leaf credentials bind signing keys to endpoints (ALPN `mlsiroh/ds/1`) |
 | `notaryiroh` | peer-to-peer replication of the macOS software-trust pipeline (`codesign`, `notarytool`, `stapler`, Gatekeeper, revocation) over iroh |
 | `sigstoreiroh` | mirror and serve a C2SP `tlog-tiles` transparency log (default Rekor v2) from an iroh swarm |
@@ -43,6 +42,11 @@ go-iroh enables.
 
 Each module has its own `README.md` and package docs.
 
+## Graduated projects
+
+- [github.com/tmc/irciroh](https://github.com/tmc/irciroh) — serverless IRC over iroh gossip with MLS-sealed channels, local IRC bridge, and MCP server
+- [github.com/tmc/ssh-iroh](https://github.com/tmc/ssh-iroh) — SSH over iroh with OpenSSH `ProxyCommand` and iOS `gomobile` support
+
 ## Use
 
 Each module is independent. To use one:
@@ -51,7 +55,7 @@ Each module is independent. To use one:
 go get github.com/tmc/go-iroh-experiments/pkarrnaming
 ```
 
-Modules declare Go 1.26, except `irciroh` and `mlsiroh`, which declare Go 1.27.
+Modules declare Go 1.26, except `mlsiroh`, which declares Go 1.27.
 
 ## Development
 
@@ -62,7 +66,7 @@ local `replace` directive. Create it locally with:
 ```sh
 go work init ./agreementiroh ./contentdiscovery ./dagsync \
     ./directpath ./dtrain ./enclaveiroh ./goproxyiroh ./grpciroh \
-    ./irciroh ./mlsiroh ./notaryiroh ./pkarrnaming \
+    ./mlsiroh ./notaryiroh ./pkarrnaming \
     ./s3baostore ./sigstoreiroh ./sortitioniroh ./sumdbiroh ./timeiroh \
     ./tlogiroh ./torrentiroh ./wasmrelay ./x402iroh ./xetstore
 go work edit -replace github.com/tmc/go-iroh=../go-iroh   # optional, for local go-iroh work
