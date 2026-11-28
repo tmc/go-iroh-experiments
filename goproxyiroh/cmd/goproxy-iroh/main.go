@@ -56,7 +56,7 @@ import (
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
-	goproxy-iroh serve [-listen addr] [-store dir] [-upstream url] [-ticket t] [-offline] [-bind addr]
+	goproxy-iroh serve [-listen addr] [-store dir] [-max-bytes n] [-upstream url] [-ticket t] [-offline] [-bind addr]
 	goproxy-iroh ticket [-gateway url] [-readonly]
 	goproxy-iroh push -ticket t [-upstream url] [-bind addr] module@version...
 `)
@@ -91,6 +91,7 @@ func runServe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:8090", "HTTP address to serve the GOPROXY protocol on")
 	dir := fs.String("store", "", "directory to keep blobs and the index in (default: memory only)")
+	maxBytes := fs.Int64("max-bytes", 0, "maximum disk cache size in bytes when -store is set (0 = unbounded)")
 	upstream := fs.String("upstream", goproxyiroh.DefaultUpstream, "proxy to fall back to")
 	ticketArg := fs.String("ticket", "", "ticket of the swarm to join (default: start a new one)")
 	offline := fs.Bool("offline", false, "serve the swarm alone, never contacting the upstream proxy")
@@ -100,10 +101,11 @@ func runServe(ctx context.Context, args []string) error {
 		*upstream = ""
 	}
 
-	store, doc, err := openStores(*dir)
+	store, doc, closeStore, err := openStores(*dir, *maxBytes)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	nsID, namespace, canWrite, bootstrap, err := swarmKeys(*ticketArg, *dir)
 	if err != nil {
 		return err
@@ -229,10 +231,11 @@ func runPush(ctx context.Context, args []string) error {
 		versions = append(versions, module.Version{Path: path, Version: version})
 	}
 
-	store, doc, err := openStores(*dir)
+	store, doc, closeStore, err := openStores(*dir, 0)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	ticket, err := docs.ParseTicket(*ticketArg)
 	if err != nil {
 		return fmt.Errorf("parse ticket: %w", err)
@@ -278,25 +281,38 @@ func runPush(ctx context.Context, args []string) error {
 	return nil
 }
 
-// openStores returns the blob store and index replica to run with: on disk
-// under dir, or in memory when dir is empty.
-func openStores(dir string) (blobs.Store, *docs.MemoryStore, error) {
+// openStores returns the blob store, index replica, and cleanup function to
+// run with: on disk under dir (optionally wrapped in a bounded LRU cache when
+// maxBytes > 0), or in memory when dir is empty.
+func openStores(dir string, maxBytes int64) (blobs.Store, *docs.MemoryStore, func(), error) {
 	if dir == "" {
 		store, err := blobs.NewMemStore()
 		if err != nil {
-			return nil, nil, fmt.Errorf("new blob store: %w", err)
+			return nil, nil, nil, fmt.Errorf("new blob store: %w", err)
 		}
-		return store, docs.NewMemoryStore(), nil
+		return store, docs.NewMemoryStore(), func() {}, nil
 	}
-	store, err := blobs.NewFSStore(filepath.Join(dir, "blobs"))
+	fsStore, err := blobs.NewFSStore(filepath.Join(dir, "blobs"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("open blob store: %w", err)
+		return nil, nil, nil, fmt.Errorf("open blob store: %w", err)
+	}
+	var store blobs.Store = fsStore
+	cleanup := func() { _ = fsStore.Close() }
+	if maxBytes > 0 {
+		cache, err := goproxyiroh.NewCache(fsStore, maxBytes)
+		if err != nil {
+			_ = fsStore.Close()
+			return nil, nil, nil, fmt.Errorf("open blob cache: %w", err)
+		}
+		store = cache
+		cleanup = func() { _ = cache.Close() }
 	}
 	doc, err := docs.NewFileStore(filepath.Join(dir, "index.docs"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("open index: %w", err)
+		cleanup()
+		return nil, nil, nil, fmt.Errorf("open index: %w", err)
 	}
-	return store, doc, nil
+	return store, doc, cleanup, nil
 }
 
 // swarmKeys returns the index namespace, optional write secret, whether the
