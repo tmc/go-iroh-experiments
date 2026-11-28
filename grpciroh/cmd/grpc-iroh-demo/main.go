@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/tmc/go-iroh-experiments/grpciroh/internal/greeterpb"
 	"github.com/tmc/go-iroh/iroh"
 	"github.com/tmc/go-iroh/key"
-	"github.com/tmc/go-iroh/netaddr"
 	"google.golang.org/grpc"
 )
 
@@ -23,6 +23,9 @@ type greeterServer struct {
 }
 
 func (greeterServer) SayHello(ctx context.Context, req *greeterpb.HelloRequest) (*greeterpb.HelloReply, error) {
+	if id, ok := grpciroh.PeerIDFromContext(ctx); ok {
+		log.Printf("SayHello from peer %s", id.Short())
+	}
 	return &greeterpb.HelloReply{Message: "hello " + req.Name}, nil
 }
 
@@ -90,6 +93,7 @@ func main() {
 func runServer(ctx context.Context) error {
 	ep, err := iroh.Bind(ctx,
 		iroh.WithALPNs(grpciroh.ALPN),
+		grpciroh.WithPreferPQ(),
 		iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), 0)),
 	)
 	if err != nil {
@@ -97,16 +101,16 @@ func runServer(ctx context.Context) error {
 	}
 	defer ep.Shutdown(ctx)
 
-	lis, err := ep.ListenStreams()
+	lis, err := grpciroh.Listen(ep)
 	if err != nil {
-		return fmt.Errorf("listen streams: %w", err)
+		return fmt.Errorf("listen: %w", err)
 	}
 	defer lis.Close()
 
 	fmt.Printf("endpoint id: %s\n", ep.ID())
 	fmt.Printf("local addr: %s\n", ep.LocalAddr())
 
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.Creds(grpciroh.NewCredentials()))
 	greeterpb.RegisterGreeterServer(srv, greeterServer{})
 	if err := srv.Serve(lis); err != nil {
 		return fmt.Errorf("serve: %w", err)
@@ -123,32 +127,34 @@ func runClient(ctx context.Context, peerID, peerAddr, name string) error {
 		return fmt.Errorf("parse peer id: %w", err)
 	}
 
-	ep, err := iroh.Bind(ctx, iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), 0)))
+	ep, err := iroh.Bind(ctx,
+		grpciroh.WithPreferPQ(),
+		iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), 0)),
+	)
 	if err != nil {
 		return fmt.Errorf("bind: %w", err)
 	}
 	defer ep.Shutdown(ctx)
 
-	addr := netaddr.NewEndpointAddr(id)
+	target := grpciroh.Scheme + "://" + id.String()
 	if peerAddr != "" {
 		ap, err := netip.ParseAddrPort(peerAddr)
 		if err != nil {
 			return fmt.Errorf("parse peer addr: %w", err)
 		}
-		addr = addr.WithIP(ap)
+		target += "?addr=" + url.QueryEscape(ap.String())
 	}
-	conn, err := ep.Connect(ctx, addr, grpciroh.ALPN)
+
+	dialer := grpciroh.NewEndpointDialer(ep)
+	defer dialer.Close()
+
+	cc, err := grpc.NewClient(target, dialer.DialOptions()...)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
-	}
-	gc, err := grpciroh.NewClient(conn, id.String())
-	if err != nil {
-		conn.Close()
 		return fmt.Errorf("new client: %w", err)
 	}
-	defer gc.Close()
+	defer cc.Close()
 
-	client := greeterpb.NewGreeterClient(gc.ClientConn)
+	client := greeterpb.NewGreeterClient(cc)
 	reply, err := client.SayHello(ctx, &greeterpb.HelloRequest{Name: name})
 	if err != nil {
 		return fmt.Errorf("say hello: %w", err)

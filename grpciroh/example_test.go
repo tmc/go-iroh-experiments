@@ -7,8 +7,9 @@ import (
 )
 
 func Example() {
-	// Register grpciroh.ALPN with the server's iroh router. Once an iroh
-	// connection is established, pass grpciroh.DialOptions(conn) to gRPC.
-	fmt.Println(grpciroh.ALPN)
-	// Output: grpc/iroh/1
+	// Server: bind an iroh.Endpoint with grpciroh.ALPN, wrap it with
+	// grpciroh.Listen, and serve with grpc.Creds(grpciroh.NewCredentials()).
+	// Client: dial "iroh://<endpoint-id>" with grpciroh.EndpointDialOptions(ep).
+	fmt.Println(grpciroh.Scheme, grpciroh.ALPN)
+	// Output: iroh grpc/iroh/1
 }
