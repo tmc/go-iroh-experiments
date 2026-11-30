@@ -47,7 +47,7 @@ func generateEnclaveKey(label string, tag []byte, permanent bool) (*enclaveKey, 
 	if err != nil {
 		return nil, err
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(access))
+	defer corefoundation.CFRelease(cfTypeRef(access))
 
 	priv := newDict()
 	priv.setBool(security.KSecAttrIsPermanent, permanent)
@@ -72,7 +72,7 @@ func generateEnclaveKey(label string, tag []byte, permanent bool) (*enclaveKey, 
 
 	pubRef := security.SecKeyCopyPublicKey(privRef)
 	if pubRef == 0 {
-		corefoundation.CFRelease(corefoundation.CFTypeRef(privRef))
+		corefoundation.CFRelease(cfTypeRef(privRef))
 		return nil, fmt.Errorf("SecKeyCopyPublicKey returned nil")
 	}
 
@@ -126,11 +126,11 @@ func (k *enclaveKey) Release() {
 		return
 	}
 	if k.pubRef != 0 {
-		corefoundation.CFRelease(corefoundation.CFTypeRef(k.pubRef))
+		corefoundation.CFRelease(cfTypeRef(k.pubRef))
 		k.pubRef = 0
 	}
 	if k.privRef != 0 {
-		corefoundation.CFRelease(corefoundation.CFTypeRef(k.privRef))
+		corefoundation.CFRelease(cfTypeRef(k.privRef))
 		k.privRef = 0
 	}
 }
@@ -139,7 +139,7 @@ func (k *enclaveKey) Release() {
 // can only be opened by the matching private key, which lives in the Enclave.
 func (k *enclaveKey) Seal(plaintext []byte) ([]byte, error) {
 	data := cfDataFromBytes(plaintext)
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(data))
+	defer corefoundation.CFRelease(cfTypeRef(data))
 
 	var cfError corefoundation.CFErrorRef
 	ct := security.SecKeyCreateEncryptedData(k.pubRef, eciesAlgorithm(), data, &cfError)
@@ -149,7 +149,7 @@ func (k *enclaveKey) Seal(plaintext []byte) ([]byte, error) {
 	if ct == 0 {
 		return nil, fmt.Errorf("SecKeyCreateEncryptedData returned nil")
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(ct))
+	defer corefoundation.CFRelease(cfTypeRef(ct))
 	return cfDataBytes(ct), nil
 }
 
@@ -157,7 +157,7 @@ func (k *enclaveKey) Seal(plaintext []byte) ([]byte, error) {
 // inside the Enclave; the plaintext is returned to the caller.
 func (k *enclaveKey) Open(ciphertext []byte) ([]byte, error) {
 	data := cfDataFromBytes(ciphertext)
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(data))
+	defer corefoundation.CFRelease(cfTypeRef(data))
 
 	var cfError corefoundation.CFErrorRef
 	pt := security.SecKeyCreateDecryptedData(k.privRef, eciesAlgorithm(), data, &cfError)
@@ -167,7 +167,7 @@ func (k *enclaveKey) Open(ciphertext []byte) ([]byte, error) {
 	if pt == 0 {
 		return nil, fmt.Errorf("SecKeyCreateDecryptedData returned nil")
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(pt))
+	defer corefoundation.CFRelease(cfTypeRef(pt))
 	return cfDataBytes(pt), nil
 }
 
@@ -183,7 +183,7 @@ func (k *enclaveKey) PublicKey() ([]byte, error) {
 	if data == 0 {
 		return nil, fmt.Errorf("SecKeyCopyExternalRepresentation returned nil")
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(data))
+	defer corefoundation.CFRelease(cfTypeRef(data))
 	return cfDataBytes(data), nil
 }
 
@@ -195,7 +195,7 @@ func (k *enclaveKey) Sign(message []byte) ([]byte, error) {
 		return nil, fmt.Errorf("kSecKeyAlgorithmECDSASignatureMessageX962SHA256 unavailable")
 	}
 	data := cfDataFromBytes(message)
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(data))
+	defer corefoundation.CFRelease(cfTypeRef(data))
 
 	var cfError corefoundation.CFErrorRef
 	sig := security.SecKeyCreateSignature(
@@ -210,7 +210,7 @@ func (k *enclaveKey) Sign(message []byte) ([]byte, error) {
 	if sig == 0 {
 		return nil, fmt.Errorf("SecKeyCreateSignature returned nil")
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(sig))
+	defer corefoundation.CFRelease(cfTypeRef(sig))
 	return cfDataBytes(sig), nil
 }
 
@@ -218,9 +218,9 @@ func (k *enclaveKey) Sign(message []byte) ([]byte, error) {
 // signature returns (false, nil); a broken call returns an error.
 func (k *enclaveKey) Verify(message, signature []byte) (bool, error) {
 	msg := cfDataFromBytes(message)
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(msg))
+	defer corefoundation.CFRelease(cfTypeRef(msg))
 	sig := cfDataFromBytes(signature)
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(sig))
+	defer corefoundation.CFRelease(cfTypeRef(sig))
 
 	var cfError corefoundation.CFErrorRef
 	ok := security.SecKeyVerifySignature(
@@ -240,7 +240,7 @@ func (k *enclaveKey) Verify(message, signature []byte) (bool, error) {
 			if code != errSecVerifyFailed {
 				return false, cfErr(cfError, "SecKeyVerifySignature")
 			}
-			corefoundation.CFRelease(corefoundation.CFTypeRef(cfError))
+			corefoundation.CFRelease(cfTypeRef(cfError))
 		}
 		return false, nil
 	}
@@ -250,13 +250,13 @@ func (k *enclaveKey) Verify(message, signature []byte) (bool, error) {
 // newSigningAccessControl builds a SecAccessControl that permits silent signing
 // and decryption on this device while unlocked, with no user-presence prompt.
 func newSigningAccessControl() (security.SecAccessControlRef, error) {
-	protection := corefoundation.CFTypeRef(cfConstString(security.KSecAttrAccessibleWhenUnlockedThisDeviceOnly))
+	protection := cfTypeRef(cfConstString(security.KSecAttrAccessibleWhenUnlockedThisDeviceOnly))
 
 	var cfError corefoundation.CFErrorRef
 	access := security.SecAccessControlCreateWithFlags(
 		0, // kCFAllocatorDefault
 		protection,
-		security.KSecAccessControlPrivateKeyUsage,
+		uint64(security.KSecAccessControlPrivateKeyUsage),
 		&cfError,
 	)
 	if err := cfErr(cfError, "SecAccessControlCreateWithFlags"); err != nil {

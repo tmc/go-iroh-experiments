@@ -48,7 +48,7 @@ func storeSecret(service, account string, secret []byte) error {
 	if err != nil {
 		return err
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(access))
+	defer corefoundation.CFRelease(cfTypeRef(access))
 
 	attrs := newDict()
 	attrs.setConst(security.KSecClass, security.KSecClassGenericPassword)
@@ -110,7 +110,7 @@ func deleteSecret(service, account string) error {
 // device being unlocked, without any user-presence prompt. It uses flags=0 so
 // the protection class alone governs access.
 func newUnlockedAccessControl() (security.SecAccessControlRef, error) {
-	protection := corefoundation.CFTypeRef(cfConstString(security.KSecAttrAccessibleWhenUnlockedThisDeviceOnly))
+	protection := cfTypeRef(cfConstString(security.KSecAttrAccessibleWhenUnlockedThisDeviceOnly))
 
 	var cfError corefoundation.CFErrorRef
 	access := security.SecAccessControlCreateWithFlags(0, protection, 0, &cfError)

@@ -16,18 +16,27 @@ import (
 // kUTF8 is CFStringBuiltInEncodings.kCFStringEncodingUTF8.
 const kUTF8 = 0x08000100
 
+// cfTypeRef converts a CoreFoundation or Security handle (a C pointer stored as
+// a uintptr) into a CFTypeRef. Since apple v0.6.19 aliases CFTypeRef to
+// unsafe.Pointer, a direct conversion from uintptr trips go vet's unsafeptr
+// check even though CF handles are C-allocated pointers outside the Go heap.
+func cfTypeRef[T ~uintptr](ref T) corefoundation.CFTypeRef {
+	u := uintptr(ref)
+	return *(*corefoundation.CFTypeRef)(unsafe.Pointer(&u))
+}
+
 // cfErr turns a CFErrorRef returned through a Security API into a Go error and
 // releases it. It returns nil when the ref is zero (no error).
 func cfErr(ref corefoundation.CFErrorRef, action string) error {
 	if ref == 0 {
 		return nil
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(ref))
+	defer corefoundation.CFRelease(cfTypeRef(ref))
 	desc := corefoundation.CFErrorCopyDescription(ref)
 	if desc == 0 {
 		return fmt.Errorf("%s: unknown CoreFoundation error", action)
 	}
-	defer corefoundation.CFRelease(corefoundation.CFTypeRef(desc))
+	defer corefoundation.CFRelease(cfTypeRef(desc))
 	return fmt.Errorf("%s: %s", action, cfString(desc))
 }
 
