@@ -66,7 +66,7 @@ func TestAdmit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := &Admit{WhoIs: who, Allow: tt.allow}
-			err := a.admit(context.Background(), tt.src, tt.ok)
+			err := a.admit(context.Background(), tt.src, tt.ok, "ep1")
 			if got := err == nil; got != tt.want {
 				t.Fatalf("admit = %v, want allowed=%v", err, tt.want)
 			}
@@ -82,7 +82,7 @@ func TestAdmit(t *testing.T) {
 
 func TestAdmitNoLookup(t *testing.T) {
 	a := &Admit{Allow: Allowlist{"alice@example.com"}}
-	if err := a.admit(context.Background(), netip.MustParseAddrPort("100.64.0.1:1"), true); err == nil {
+	if err := a.admit(context.Background(), netip.MustParseAddrPort("100.64.0.1:1"), true, "ep1"); err == nil {
 		t.Fatal("admit without WhoIs allowed a peer")
 	}
 }

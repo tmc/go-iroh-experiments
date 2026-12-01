@@ -101,23 +101,12 @@ func parse(args []string, stderr io.Writer) (cmd string, c config, err error) {
 	return cmd, c, nil
 }
 
-// checkEnv refuses to run with an auth key in the environment, which tsnet
-// would otherwise use without asking.
-func checkEnv(getenv func(string) string) error {
-	for _, k := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"} {
-		if getenv(k) != "" {
-			return fmt.Errorf("%s is set; this command never takes an auth key, unset it and log in through the URL", k)
-		}
-	}
-	return nil
-}
-
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	cmd, c, err := parse(args, stderr)
 	if err != nil {
 		return err
 	}
-	if err := checkEnv(os.Getenv); err != nil {
+	if err := irohtailnet.CheckEnv(os.Getenv); err != nil {
 		return err
 	}
 	if c.state == "" {

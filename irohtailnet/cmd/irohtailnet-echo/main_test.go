@@ -29,15 +29,3 @@ func TestParse(t *testing.T) {
 		})
 	}
 }
-
-func TestCheckEnv(t *testing.T) {
-	for _, k := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"} {
-		env := map[string]string{k: "tskey-x"}
-		if err := checkEnv(func(s string) string { return env[s] }); err == nil {
-			t.Errorf("checkEnv allowed %s", k)
-		}
-	}
-	if err := checkEnv(func(string) string { return "" }); err != nil {
-		t.Errorf("checkEnv on a clean environment: %v", err)
-	}
-}
