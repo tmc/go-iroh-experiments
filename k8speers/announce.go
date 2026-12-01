@@ -22,7 +22,21 @@ type announcement struct {
 	ID    string        `json:"id"`
 	Addrs []string      `json:"addrs,omitempty"`
 	At    int64         `json:"at"`
+	Leave bool          `json:"leave,omitempty"` // the sender is shutting down
 	Sig   key.Signature `json:"sig"`
+}
+
+// newLeave returns the announcement a process broadcasts as it shuts down.
+func newLeave(topic string, sk key.SecretKey, now time.Time) announcement {
+	a := announcement{
+		Type:  announceType,
+		Topic: topic,
+		ID:    sk.Public().EndpointID().String(),
+		At:    now.UnixNano(),
+		Leave: true,
+	}
+	a.Sig = sk.Sign(a.signed())
+	return a
 }
 
 func newAnnouncement(topic string, sk key.SecretKey, addr netaddr.EndpointAddr, now time.Time) announcement {
@@ -42,7 +56,7 @@ func newAnnouncement(topic string, sk key.SecretKey, addr netaddr.EndpointAddr, 
 // signed returns the bytes the signature covers.
 func (a announcement) signed() []byte {
 	var b strings.Builder
-	for _, s := range []string{a.Type, a.Topic, a.ID, strings.Join(a.Addrs, ","), strconv.FormatInt(a.At, 10)} {
+	for _, s := range []string{a.Type, a.Topic, a.ID, strings.Join(a.Addrs, ","), strconv.FormatInt(a.At, 10), strconv.FormatBool(a.Leave)} {
 		b.WriteString(s)
 		b.WriteByte(0)
 	}

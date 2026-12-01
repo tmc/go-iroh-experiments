@@ -46,6 +46,7 @@ func (r *fakeResolver) LookupNetIP(ctx context.Context, network, host string) ([
 
 type node struct {
 	sk     key.SecretKey
+	lookup *iroh.AddressLookupServices
 	ep     *iroh.Endpoint
 	g      *gossip.Gossip
 	router *iroh.Router
@@ -55,7 +56,8 @@ type node struct {
 // startNode binds an endpoint with sk on [::1]:port (0 picks one).
 func startNode(t testing.TB, ctx context.Context, sk key.SecretKey, port uint16) *node {
 	t.Helper()
-	ep, err := iroh.Bind(ctx, iroh.WithSecretKey(sk), iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), port)))
+	lookup := &iroh.AddressLookupServices{}
+	ep, err := iroh.Bind(ctx, iroh.WithSecretKey(sk), iroh.WithAddressLookup(lookup), iroh.WithTransportConfig(TransportConfig(testInterval)), iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), port)))
 	if err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -65,12 +67,12 @@ func startNode(t testing.TB, ctx context.Context, sk key.SecretKey, port uint16)
 		_ = ep.Shutdown(ctx)
 		t.Fatalf("router: %v", err)
 	}
-	return &node{sk: sk, ep: ep, g: g, router: router}
+	return &node{sk: sk, lookup: lookup, ep: ep, g: g, router: router}
 }
 
 func (n *node) join(t testing.TB, ctx context.Context, topic string, seed Seed, r Resolver) {
 	t.Helper()
-	m, err := Join(ctx, n.ep, Config{Topic: topic, Seed: seed, Gossip: n.g, Resolver: r, Interval: testInterval})
+	m, err := Join(ctx, n.ep, Config{Topic: topic, Seed: seed, Gossip: n.g, Lookup: n.lookup, Resolver: r, Interval: testInterval})
 	if err != nil {
 		t.Fatalf("join: %v", err)
 	}
@@ -86,6 +88,20 @@ func (n *node) stop() {
 	_ = n.router.Shutdown(ctx)
 	n.g.Shutdown(ctx)
 	_ = n.ep.Shutdown(ctx)
+}
+
+// kill stops n without the leave announcement a clean shutdown sends, as a
+// process that is killed or loses its node: the endpoint goes first, so the
+// leave has nowhere to go.
+func (n *node) kill() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = n.router.Shutdown(ctx)
+	n.g.Shutdown(ctx)
+	_ = n.ep.Shutdown(ctx)
+	if n.m != nil {
+		_ = n.m.Close()
+	}
 }
 
 func newKey(t testing.TB) key.SecretKey {
@@ -218,26 +234,41 @@ func TestSeedDownAtStart(t *testing.T) {
 }
 
 func TestSeedRestart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	r := newFakeResolver()
-	nodes := cluster(t, ctx, 3, r)
-	waitListed(t, ctx, idSet(nodes...), nodes...)
+	tests := []struct {
+		name string
+		stop func(*node)
+	}{
+		{"leave", (*node).stop},
+		{"no leave", (*node).kill},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r := newFakeResolver()
+			nodes := cluster(t, ctx, 3, r)
+			waitListed(t, ctx, idSet(nodes...), nodes...)
 
-	seed, peers := nodes[0], nodes[1:]
-	s := seedOf(seed)
-	seed.stop()
+			seed, peers := nodes[0], nodes[1:]
+			s := seedOf(seed)
+			tt.stop(seed)
 
-	// While the seed is down the others still list each other, and the seed
-	// expires from their lists.
-	waitListed(t, ctx, idSet(peers...), peers...)
+			// While the seed is down the others still list each other,
+			// and the seed drops out of their lists.
+			waitListed(t, ctx, idSet(peers...), peers...)
 
-	// The seed comes back with the same key and rejoins everyone.
-	back := startNode(t, ctx, seed.sk, s.Port)
-	defer back.stop()
-	back.join(t, ctx, "workers", s, r)
-	all := append(slices.Clone(peers), back)
-	waitListed(t, ctx, idSet(all...), all...)
+			// The seed comes back with the same key and rejoins everyone.
+			back := startNode(t, ctx, seed.sk, s.Port)
+			defer back.stop()
+			back.join(t, ctx, "workers", s, r)
+			all := append(slices.Clone(peers), back)
+			// The rejoin is bounded by the dead connection's idle timeout
+			// (TransportConfig), not by iroh's 15-30s default.
+			rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+			defer rcancel()
+			waitListed(t, rctx, idSet(all...), all...)
+		})
+	}
 }
 
 func TestPeerAddressChange(t *testing.T) {
@@ -247,9 +278,11 @@ func TestPeerAddressChange(t *testing.T) {
 	nodes := cluster(t, ctx, 3, r)
 	waitListed(t, ctx, idSet(nodes...), nodes...)
 
+	// The member is killed and comes back at a new address without having
+	// said it left, so the others see the address change on a live entry.
 	moved := nodes[3]
 	oldPort := moved.ep.LocalAddr().Port()
-	moved.stop()
+	moved.kill()
 	again := startNode(t, ctx, moved.sk, 0)
 	defer again.stop()
 	again.join(t, ctx, "workers", seedOf(nodes[0]), r)
@@ -268,6 +301,9 @@ func TestPeerAddressChange(t *testing.T) {
 			}
 			select {
 			case <-ctx.Done():
+				for _, x := range append(slices.Clone(nodes[:3]), again) {
+					t.Logf("%s neighbors %v", x.ep.ID().Short(), x.m.topic.Neighbors())
+				}
 				t.Fatalf("%s lists %s at %v, want %v", n.ep.ID().Short(), again.ep.ID().Short(), addrOf(n.m.List(), again.ep.ID()), want)
 			case <-tick.C:
 			}
@@ -416,10 +452,11 @@ func TestJoinValidates(t *testing.T) {
 		name string
 		cfg  Config
 	}{
-		{"no gossip", Config{Topic: "w", Seed: seed}},
-		{"no topic", Config{Seed: seed, Gossip: n.g}},
-		{"no seed id", Config{Topic: "w", Seed: Seed{Host: seedHost, Port: 7400}, Gossip: n.g}},
-		{"no seed host", Config{Topic: "w", Seed: Seed{Port: 7400, ID: seed.ID}, Gossip: n.g}},
+		{"no gossip", Config{Topic: "w", Seed: seed, Lookup: n.lookup}},
+		{"no lookup", Config{Topic: "w", Seed: seed, Gossip: n.g}},
+		{"no topic", Config{Seed: seed, Gossip: n.g, Lookup: n.lookup}},
+		{"no seed id", Config{Topic: "w", Seed: Seed{Host: seedHost, Port: 7400}, Gossip: n.g, Lookup: n.lookup}},
+		{"no seed host", Config{Topic: "w", Seed: Seed{Port: 7400, ID: seed.ID}, Gossip: n.g, Lookup: n.lookup}},
 	}
 	for _, tt := range tests {
 		if _, err := Join(ctx, n.ep, tt.cfg); err == nil {
@@ -501,5 +538,187 @@ func TestTopicID(t *testing.T) {
 		if got := topicID(tt.a) == topicID(tt.b); got != tt.same {
 			t.Errorf("topicID(%q) == topicID(%q) is %v, want %v", tt.a, tt.b, got, tt.same)
 		}
+	}
+}
+
+// TestLeave checks that a member that shuts down is dropped at once, well
+// before it would expire, and is no longer dialed.
+func TestLeave(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	r := newFakeResolver()
+	const interval = 2 * time.Second // expiry after 6s
+	join := func(n *node, s Seed) {
+		m, err := Join(ctx, n.ep, Config{Topic: "workers", Seed: s, Gossip: n.g, Lookup: n.lookup, Resolver: r, Interval: interval})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.m = m
+	}
+	seed := startNode(t, ctx, newKey(t), 0)
+	defer seed.stop()
+	join(seed, seedOf(seed))
+	var peers []*node
+	for range 2 {
+		p := startNode(t, ctx, newKey(t), 0)
+		defer p.stop()
+		join(p, seedOf(seed))
+		peers = append(peers, p)
+	}
+	all := append([]*node{seed}, peers...)
+	waitListed(t, ctx, idSet(all...), all...)
+
+	gone := peers[1]
+	goneID := gone.ep.ID()
+	start := time.Now()
+	gone.stop()
+	stay := []*node{seed, peers[0]}
+	waitListed(t, ctx, idSet(stay...), stay...)
+	if d := time.Since(start); d >= interval {
+		t.Errorf("leaver dropped after %v, want well under the %v expiry", d, 3*interval)
+	}
+	for _, n := range stay {
+		if _, ok := n.m.dialAddr(goneID); ok {
+			t.Errorf("%s still dials the leaver", n.ep.ID().Short())
+		}
+	}
+}
+
+// TestHandleLeave checks a leave against ordering: it hides the member, and a
+// newer announcement (the member restarted) brings it back.
+func TestHandleLeave(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nodes := cluster(t, ctx, 0, newFakeResolver())
+	m := nodes[0].m
+	sk := newKey(t)
+	id := sk.Public().EndpointID()
+	addr := netaddr.NewEndpointAddr(id).WithIP(netip.MustParseAddrPort("[::1]:9"))
+	now := time.Now()
+	feed := func(a announcement) {
+		b, err := a.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = m.handle(gossip.Event{Kind: gossip.Received, Content: b})
+	}
+	listed := func() bool { return addrOf(m.List(), id).IsValid() }
+
+	feed(newAnnouncement("workers", sk, addr, now))
+	if !listed() {
+		t.Fatal("member not listed")
+	}
+	feed(newLeave("workers", sk, now.Add(time.Second)))
+	if listed() {
+		t.Fatal("member listed after it left")
+	}
+	if _, ok := m.dialAddr(id); ok {
+		t.Fatal("member dialable after it left")
+	}
+	feed(newAnnouncement("workers", sk, addr, now.Add(500*time.Millisecond)))
+	if listed() {
+		t.Fatal("an announcement older than the leave brought the member back")
+	}
+	feed(newAnnouncement("workers", sk, addr, now.Add(2*time.Second)))
+	if !listed() {
+		t.Fatal("member not listed after it restarted")
+	}
+}
+
+// TestHandleNeighborDown checks that a member whose connection gossip lost is
+// not dialed again until it announces, and that the lookup always gives a
+// member's latest address.
+func TestHandleNeighborDown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nodes := cluster(t, ctx, 0, newFakeResolver())
+	m := nodes[0].m
+	sk := newKey(t)
+	id := sk.Public().EndpointID()
+	now := time.Now()
+	feed := func(port uint16, at time.Time) {
+		addr := netaddr.NewEndpointAddr(id).WithIP(netip.AddrPortFrom(netip.IPv6Loopback(), port))
+		b, err := newAnnouncement("workers", sk, addr, at).marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = m.handle(gossip.Event{Kind: gossip.Received, Content: b})
+	}
+	dialPort := func() uint16 {
+		addr, ok := m.dialAddr(id)
+		if !ok || len(addr.IPAddrs()) == 0 {
+			return 0
+		}
+		return addr.IPAddrs()[0].Port()
+	}
+
+	feed(9, now)
+	feed(10, now.Add(time.Second))
+	if got := dialPort(); got != 10 {
+		t.Fatalf("lookup gives port %d after a move, want 10", got)
+	}
+	_, _ = m.handle(gossip.Event{Kind: gossip.NeighborDown, Peer: id})
+	if got := dialPort(); got != 0 {
+		t.Fatalf("lookup gives port %d after NeighborDown, want none", got)
+	}
+	if !addrOf(m.List(), id).IsValid() {
+		t.Fatal("NeighborDown removed the member from the list; only expiry should")
+	}
+	feed(10, now.Add(2*time.Second))
+	if got := dialPort(); got != 10 {
+		t.Fatalf("lookup gives port %d after the member announced again, want 10", got)
+	}
+}
+
+func TestNeedSeed(t *testing.T) {
+	tests := []struct {
+		name      string
+		isSeed    bool
+		heard     bool
+		neighbors int
+		want      bool
+	}{
+		{"seed", true, false, 0, false},
+		{"joined", false, true, 2, false},
+		{"seed not heard", false, false, 2, true},
+		{"heard but isolated", false, true, 0, true},
+		{"new", false, false, 0, true},
+	}
+	for _, tt := range tests {
+		if got := needSeed(tt.isSeed, tt.heard, tt.neighbors); got != tt.want {
+			t.Errorf("%s: needSeed = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestSeedLeftNotRedialed checks that a seed which said it left is not
+// dialed again at the address DNS still gives for it, but is dialed once DNS
+// gives a new one (the seed pod came back elsewhere).
+func TestSeedLeftNotRedialed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nodes := cluster(t, ctx, 1, newFakeResolver())
+	seed, m := nodes[0], nodes[1].m
+	waitListed(t, ctx, idSet(nodes...), nodes...)
+	id := seed.ep.ID()
+	old := netaddr.NewEndpointAddr(id).WithIP(netip.MustParseAddrPort("[::1]:9"))
+	m.mu.Lock()
+	m.seedAddr = old
+	m.mu.Unlock()
+
+	b, err := newLeave("workers", seed.sk, time.Now()).marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.handle(gossip.Event{Kind: gossip.Received, Content: b})
+	if _, ok := m.dialAddr(id); ok {
+		t.Fatal("seed dialed at its old address right after it left")
+	}
+
+	m.mu.Lock()
+	m.seedAddr = netaddr.NewEndpointAddr(id).WithIP(netip.MustParseAddrPort("[::1]:10"))
+	m.mu.Unlock()
+	if _, ok := m.dialAddr(id); !ok {
+		t.Fatal("seed not dialed at a new DNS address after it left")
 	}
 }

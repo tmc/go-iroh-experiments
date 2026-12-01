@@ -68,7 +68,12 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	opts := []iroh.Option{iroh.WithBindAddr(bind)}
+	lookup := &iroh.AddressLookupServices{}
+	opts := []iroh.Option{
+		iroh.WithBindAddr(bind),
+		iroh.WithAddressLookup(lookup),
+		iroh.WithTransportConfig(k8speers.TransportConfig(*interval)),
+	}
 	if *keyFile != "" {
 		sk, err := k8speers.ReadKeyFile(*keyFile)
 		if err != nil {
@@ -93,6 +98,7 @@ func run(args []string) error {
 		Topic:    *topic,
 		Seed:     k8speers.Seed{Host: *seedHost, Port: uint16(*seedPort), ID: id},
 		Gossip:   g,
+		Lookup:   lookup,
 		Interval: *interval,
 	})
 	if err != nil {

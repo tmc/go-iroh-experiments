@@ -19,8 +19,12 @@ func (loopback) LookupNetIP(ctx context.Context, network, host string) ([]netip.
 }
 
 // start binds an endpoint on loopback and serves gossip on it.
-func start(ctx context.Context) (*iroh.Endpoint, *gossip.Gossip, func()) {
-	ep, err := iroh.Bind(ctx, iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), 0)))
+func start(ctx context.Context) (*iroh.Endpoint, *gossip.Gossip, *iroh.AddressLookupServices, func()) {
+	lookup := &iroh.AddressLookupServices{}
+	ep, err := iroh.Bind(ctx,
+		iroh.WithAddressLookup(lookup),
+		iroh.WithTransportConfig(k8speers.TransportConfig(100*time.Millisecond)),
+		iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Loopback(), 0)))
 	if err != nil {
 		panic(err)
 	}
@@ -29,7 +33,7 @@ func start(ctx context.Context) (*iroh.Endpoint, *gossip.Gossip, func()) {
 	if err != nil {
 		panic(err)
 	}
-	return ep, g, func() {
+	return ep, g, lookup, func() {
 		_ = r.Shutdown(ctx)
 		g.Shutdown(ctx)
 		_ = ep.Shutdown(ctx)
@@ -41,12 +45,12 @@ func Example() {
 	defer cancel()
 
 	// The seed is pod 0; everyone else knows its name, port and ID.
-	seedEP, seedG, stopSeed := start(ctx)
+	seedEP, seedG, seedLookup, stopSeed := start(ctx)
 	defer stopSeed()
 	seed := k8speers.Seed{Host: "peers-0.peers", Port: seedEP.LocalAddr().Port(), ID: seedEP.ID()}
 
 	cfg := k8speers.Config{Topic: "workers", Seed: seed, Resolver: loopback{}, Interval: 100 * time.Millisecond}
-	cfg.Gossip = seedG
+	cfg.Gossip, cfg.Lookup = seedG, seedLookup
 	seedM, err := k8speers.Join(ctx, seedEP, cfg)
 	if err != nil {
 		panic(err)
@@ -54,9 +58,9 @@ func Example() {
 	defer seedM.Close()
 
 	for range 2 {
-		ep, g, stop := start(ctx)
+		ep, g, lookup, stop := start(ctx)
 		defer stop()
-		cfg.Gossip = g
+		cfg.Gossip, cfg.Lookup = g, lookup
 		m, err := k8speers.Join(ctx, ep, cfg)
 		if err != nil {
 			panic(err)
