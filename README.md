@@ -28,6 +28,7 @@ go-iroh enables.
 | `enclaveiroh` | custody an iroh endpoint's identity in the Apple Secure Enclave inside a hardened process |
 | `goproxyiroh` | serve the Go module proxy protocol from an iroh swarm with upstream fallback to `proxy.golang.org` |
 | `grpciroh` | run unmodified gRPC services over an iroh QUIC connection (ALPN `grpc/iroh/1`) |
+| `irohtailnet` | an iroh endpoint reachable only over a Tailscale tailnet: a tsnet custom transport, no host socket, and a WhoIs allowlist on every handshake |
 | `mlsiroh` | MLS delivery and authentication over iroh: leaf credentials bind signing keys to endpoints (ALPN `mlsiroh/ds/1`) |
 | `notaryiroh` | peer-to-peer replication of the macOS software-trust pipeline (`codesign`, `notarytool`, `stapler`, Gatekeeper, revocation) over iroh |
 | `sigstoreiroh` | mirror and serve a C2SP `tlog-tiles` transparency log (default Rekor v2) from an iroh swarm |
@@ -55,7 +56,8 @@ Each module is independent. To use one:
 go get github.com/tmc/go-iroh-experiments/pkarrnaming
 ```
 
-Modules declare Go 1.26, except `mlsiroh`, which declares Go 1.27.
+Modules declare Go 1.26, except `mlsiroh`, which declares Go 1.27, and
+`irohtailnet`, which declares Go 1.27.4 because tailscale.com requires it.
 
 ## Development
 
@@ -66,7 +68,7 @@ local `replace` directive. Create it locally with:
 ```sh
 go work init ./agreementiroh ./contentdiscovery ./dagsync \
     ./directpath ./dtrain ./enclaveiroh ./goproxyiroh ./grpciroh \
-    ./mlsiroh ./notaryiroh ./pkarrnaming \
+    ./irohtailnet ./mlsiroh ./notaryiroh ./pkarrnaming \
     ./s3baostore ./sigstoreiroh ./sortitioniroh ./sumdbiroh ./timeiroh \
     ./tlogiroh ./torrentiroh ./wasmrelay ./x402iroh ./xetstore
 go work edit -replace github.com/tmc/go-iroh=../go-iroh   # optional, for local go-iroh work
