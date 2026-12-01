@@ -17,6 +17,29 @@
 // connection only if the login or a device tag is on an [Allowlist].
 // Nothing is allowed by default, and a failed lookup is a refusal.
 //
+// A [Directory] makes the tailnet itself the rendezvous. It lists the
+// tailnet's devices, keeps those the Allowlist allows, and asks each one's
+// ID endpoint ([IDHandler], on [DefaultIDPort]) which iroh endpoint it
+// runs. It is an [iroh.AddressResolver], so an endpoint can dial a peer by
+// endpoint ID alone. The ID endpoint answers only callers Admit allows,
+// refuses a Host that is not the device's own (421) and a cross-site
+// browser request (403), and takes identity from WhoIs, never from a header.
+//
+// With [Bindings] set, Admit ties each untagged device to the first
+// endpoint ID it connected with and refuses another one later. Tagged
+// devices are admitted by tag alone.
+//
+// What Admit refuses: a login outside [ValidLogin] (a '+', or a character
+// other than letters, digits, '.', '_' and '-'); a device with neither a
+// user nor a tag, as a Funnel connection would be; and a device shared in
+// from another tailnet unless its exact login is listed. Nothing here opens
+// a Funnel listener.
+//
+// [StartPod] brings up a device that cannot log in interactively, such as
+// a Kubernetes pod: an ephemeral, tagged device whose state is in memory,
+// logged in with an auth key read from a file. It refuses a credential in
+// the environment ([CheckEnv]) and a device that comes up without its tag.
+//
 // Typical use:
 //
 //	srv := &tsnet.Server{Hostname: "echo"}

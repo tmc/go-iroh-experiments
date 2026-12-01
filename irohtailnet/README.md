@@ -31,6 +31,39 @@ ep, err := iroh.Bind(ctx, irohtailnet.Options(t, admit)...)
 Do not add NAT-PMP, address lookup (pkarr, DNS) or mDNS to such an endpoint:
 each one publishes or probes outside the tailnet.
 
+## Finding peers
+
+`Directory` lists the tailnet's devices, keeps the ones the allowlist allows,
+and asks each one's ID endpoint (`IDHandler`, TCP 7401 by default) for its
+iroh endpoint ID. Give it to the endpoint with `iroh.WithAddressLookup` and
+peers can be dialed by endpoint ID alone. A device's answer is not trusted:
+the dial checks the ID in the TLS handshake.
+
+The ID endpoint answers only callers `Admit` allows. It answers 421 to a
+`Host` that is not the device's own and 403 to a request a browser marks
+`Sec-Fetch-Site: cross-site`, and it takes the caller's identity from WhoIs on
+the connection, never from a header.
+
+`Bindings` ties each untagged device (keyed by its stable node ID, not its
+login) to the first endpoint ID it connected with; a later endpoint ID from
+the same device is refused. Tagged devices are admitted by tag.
+
+`Admit` also refuses a login with a `+` or a character outside letters,
+digits, `.`, `_` and `-`; a device with neither a user nor a tag, as a Funnel
+connection would be; and a device shared in from another tailnet unless its
+exact login is listed. Nothing in this module opens a Funnel listener, and a
+test fails if anything does.
+
+## Pods
+
+`StartPod` brings up a device that cannot log in through a URL. It reads an
+auth key from a file that other users cannot read, joins as an ephemeral
+device with its state in memory, and shuts down unless the device came up
+with the required tag, which a user-owned key would not give it. Create the
+key in the admin console as reusable, ephemeral, pre-approved and tagged, and
+mount it from a Kubernetes Secret. A credential in the environment is still
+refused.
+
 ## Command
 
 `cmd/irohtailnet-echo` is an echo server and client. Each run is its own
@@ -58,5 +91,10 @@ loopback) and check that:
 - a plain iroh endpoint cannot connect, even when handed the tailnet ip:port
   as a direct address;
 - a tailnet device whose login is not on the allowlist is refused.
+- a laptop-like device (a login) and a pod-like device (an auth key file,
+  ephemeral, tagged) find each other through the directory and talk by
+  endpoint ID; a device not on the allowlist is neither listed nor admitted;
+  a second endpoint ID from a bound device is refused;
+- a pod whose device comes up untagged is refused.
 
 The module requires Go 1.27.4, which tailscale.com v1.106.1 needs.

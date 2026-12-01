@@ -29,14 +29,25 @@ import (
 type testnet struct {
 	controlURL string
 	dir        string
+	authKey    string // every device must log in with it, if set
 	closers    []func()
 }
 
-func newTestnet() (*testnet, error) {
+// A testnetConfig chooses how the test control server admits devices.
+type testnetConfig struct {
+	// AuthKey, if set, is the only key control accepts.
+	AuthKey string
+	// Tags makes control apply the tags a device requests at signup.
+	Tags bool
+}
+
+func newTestnet() (*testnet, error) { return newTestnetConfig(testnetConfig{}) }
+
+func newTestnetConfig(cfg testnetConfig) (*testnet, error) {
 	// tsnet's own tests turn netns off; with it on, sockets are bound to the
 	// default route's interface and loopback servers are unreachable.
 	netns.SetEnabled(false)
-	n := &testnet{}
+	n := &testnet{authKey: cfg.AuthKey}
 	dir, err := os.MkdirTemp("", "irohtailnet-testnet-")
 	if err != nil {
 		return nil, err
@@ -74,8 +85,12 @@ func newTestnet() (*testnet, error) {
 				STUNTestIP:       "127.0.0.1",
 			}}},
 		}},
-		DNSConfig: &tailcfg.DNSConfig{Proxied: true},
-		Logf:      logger.Discard,
+		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
+		RequireAuthKey: cfg.AuthKey,
+		Logf:           logger.Discard,
+	}
+	if cfg.Tags {
+		control.TagOwners = map[string][]string{}
 	}
 	srv := httptest.NewServer(control)
 	n.closers = append(n.closers, srv.Close)
@@ -91,6 +106,7 @@ func (n *testnet) node(ctx context.Context, name string) (*tsnet.Server, error) 
 		Hostname:   name,
 		Store:      new(mem.Store),
 		Ephemeral:  true,
+		AuthKey:    n.authKey,
 		Logf:       logger.Discard,
 		UserLogf:   logger.Discard,
 	}
