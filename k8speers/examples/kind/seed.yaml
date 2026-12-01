@@ -1,0 +1,54 @@
+# The seed: pod 0 of a one-replica StatefulSet. Its key comes from the
+# Secret k8speers-seed-key, which you create (see README); it is never in
+# this directory.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: peers
+  namespace: k8speers
+spec:
+  serviceName: peers
+  replicas: 1
+  selector:
+    matchLabels:
+      app: k8speers-seed
+  template:
+    metadata:
+      labels:
+        app: k8speers-seed
+        group: k8speers
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+      - name: k8speers
+        image: k8speers:dev
+        imagePullPolicy: Never
+        args:
+        - -topic=workers
+        - -seed-host=peers-0.peers.k8speers.svc.cluster.local
+        - -seed-id=$(SEED_ID)
+        - -key-file=/var/run/k8speers/key
+        env:
+        - name: SEED_ID
+          valueFrom:
+            configMapKeyRef:
+              name: k8speers-seed
+              key: id
+        ports:
+        - name: iroh
+          containerPort: 7400
+          protocol: UDP
+        volumeMounts:
+        - name: key
+          mountPath: /var/run/k8speers
+          readOnly: true
+      volumes:
+      - name: key
+        secret:
+          secretName: k8speers-seed-key
+          # 0440 with fsGroup: Secret files are root-owned, so the non-root
+          # container reads the key through its group; other users cannot.
+          defaultMode: 0440

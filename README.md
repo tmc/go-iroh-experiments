@@ -29,6 +29,7 @@ go-iroh enables.
 | `goproxyiroh` | serve the Go module proxy protocol from an iroh swarm with upstream fallback to `proxy.golang.org` |
 | `grpciroh` | run unmodified gRPC services over an iroh QUIC connection (ALPN `grpc/iroh/1`) |
 | `irohtailnet` | an iroh endpoint reachable only over a Tailscale tailnet: a tsnet custom transport, no host socket, and a WhoIs allowlist on every handshake |
+| `k8speers` | Kubernetes peer discovery with no API access: a StatefulSet seed behind a headless Service, gossip membership from signed announcements |
 | `mlsiroh` | MLS delivery and authentication over iroh: leaf credentials bind signing keys to endpoints (ALPN `mlsiroh/ds/1`) |
 | `notaryiroh` | peer-to-peer replication of the macOS software-trust pipeline (`codesign`, `notarytool`, `stapler`, Gatekeeper, revocation) over iroh |
 | `sigstoreiroh` | mirror and serve a C2SP `tlog-tiles` transparency log (default Rekor v2) from an iroh swarm |
@@ -68,7 +69,7 @@ local `replace` directive. Create it locally with:
 ```sh
 go work init ./agreementiroh ./contentdiscovery ./dagsync \
     ./directpath ./dtrain ./enclaveiroh ./goproxyiroh ./grpciroh \
-    ./irohtailnet ./mlsiroh ./notaryiroh ./pkarrnaming \
+    ./irohtailnet ./k8speers ./mlsiroh ./notaryiroh ./pkarrnaming \
     ./s3baostore ./sigstoreiroh ./sortitioniroh ./sumdbiroh ./timeiroh \
     ./tlogiroh ./torrentiroh ./wasmrelay ./x402iroh ./xetstore
 go work edit -replace github.com/tmc/go-iroh=../go-iroh   # optional, for local go-iroh work

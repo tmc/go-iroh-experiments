@@ -1,0 +1,17 @@
+# Headless Service: gives the seed the stable name
+# peers-0.peers.k8speers.svc.cluster.local. publishNotReadyAddresses lets
+# members resolve the seed before any readiness probe has run.
+apiVersion: v1
+kind: Service
+metadata:
+  name: peers
+  namespace: k8speers
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: k8speers-seed
+  ports:
+  - name: iroh
+    port: 7400
+    protocol: UDP

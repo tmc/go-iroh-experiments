@@ -1,0 +1,39 @@
+# Members: any number of pods with throwaway keys. They know only the
+# seed's name and ID.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workers
+  namespace: k8speers
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: k8speers-worker
+  template:
+    metadata:
+      labels:
+        app: k8speers-worker
+        group: k8speers
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+      - name: k8speers
+        image: k8speers:dev
+        imagePullPolicy: Never
+        args:
+        - -topic=workers
+        - -seed-host=peers-0.peers.k8speers.svc.cluster.local
+        - -seed-id=$(SEED_ID)
+        env:
+        - name: SEED_ID
+          valueFrom:
+            configMapKeyRef:
+              name: k8speers-seed
+              key: id
+        ports:
+        - name: iroh
+          containerPort: 7400
+          protocol: UDP

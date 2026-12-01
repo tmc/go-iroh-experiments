@@ -1,0 +1,31 @@
+# Members talk to each other directly over UDP; relays are off. Under a
+# default-deny policy, allow the iroh port between members, or joins fail.
+# kind's default CNI (kindnet) does not enforce NetworkPolicy; use a CNI
+# that does (e.g. Calico) to test this file.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: k8speers
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-iroh-between-members
+  namespace: k8speers
+spec:
+  podSelector:
+    matchLabels:
+      group: k8speers
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          group: k8speers
+    ports:
+    - protocol: UDP
+      port: 7400
