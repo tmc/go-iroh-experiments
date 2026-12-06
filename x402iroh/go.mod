@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/x402iroh
 go 1.26.0
 
 require (
-	github.com/tmc/go-iroh v0.5.1
+	github.com/tmc/go-iroh v0.6.0
 	github.com/tmc/x402 v0.0.0-20260717060800-1c0a823b044b
 )
 

@@ -3,7 +3,7 @@ module github.com/tmc/go-iroh-experiments/irohtailnet
 go 1.27.4
 
 require (
-	github.com/tmc/go-iroh v0.5.1
+	github.com/tmc/go-iroh v0.6.0
 	tailscale.com v1.106.1
 )
 

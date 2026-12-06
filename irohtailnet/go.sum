@@ -188,8 +188,8 @@ github.com/tailscale/xnet v0.0.0-20240729143630-8497ac4dab2e h1:zOGKqN5D5hHhiYUp
 github.com/tailscale/xnet v0.0.0-20240729143630-8497ac4dab2e/go.mod h1:orPd6JZXXRyuDusYilywte7k094d7dycXXU5YnWsrwg=
 github.com/tc-hib/winres v0.3.1 h1:CwRjEGrKdbi5CvZ4ID+iyVhgyfatxFoizjPhzez9Io4=
 github.com/tc-hib/winres v0.3.1/go.mod h1:C/JaNhH3KBvhNKVbvdlDWkbMDO9H4fKKDaN7/07SSuk=
-github.com/tmc/go-iroh v0.5.1 h1:aQqTqkaJ5MaOM1YicHLCcChfFQ5FNIuIZ8QrrIJ5Sng=
-github.com/tmc/go-iroh v0.5.1/go.mod h1:BmvVF6hnoMtaczH2pT0diSLkz0ViiAyKcHkORIXQzB4=
+github.com/tmc/go-iroh v0.6.0 h1:xXcJ96UW8sUd5HtXOMRYLQyH+C0/G7YfO2P3mzG6r/8=
+github.com/tmc/go-iroh v0.6.0/go.mod h1:BmvVF6hnoMtaczH2pT0diSLkz0ViiAyKcHkORIXQzB4=
 github.com/u-root/u-root v0.16.0 h1:wY40O83MBVks97+Is0WlFlOPSwKQMIrWP9R1IsrExg8=
 github.com/u-root/u-root v0.16.0/go.mod h1:yL/XdSSW27PdGLgUh4MNRBy54mKM+TBLzpwiB4nwj90=
 github.com/u-root/uio v0.0.0-20240224005618-d2acac8f3701 h1:pyC9PaHYZFgEKFdlp3G8RaCKgVpHZnecvArXvPXcFkM=
