@@ -1,0 +1,66 @@
+syntax "iroh-protocol/0";
+
+protocol KV {
+    wire_profile "iroh-postcard-rpc/0";
+    alpn "tmc/idliroh/0";
+    max_frame 65536;
+    max_concurrent_calls 64;
+    go_package "github.com/tmc/go-iroh-experiments/idliroh/proto";
+    rust_crate "idliroh-proto";
+
+    enum EventKind {
+        Put = 0;
+    }
+
+    struct Entry {
+        key: string;
+        value: bytes;
+        version: u64;
+    }
+
+    struct PutRequest {
+        key: string;
+        value: bytes;
+    }
+
+    struct PutResponse {
+        version: u64;
+    }
+
+    struct GetRequest {
+        key: string;
+    }
+
+    struct GetResponse {
+        entry: option<Entry>;
+    }
+
+    struct WatchRequest {
+        prefix: string;
+    }
+
+    struct Event {
+        kind: EventKind;
+        entry: Entry;
+    }
+
+    struct BatchPutResponse {
+        count: u64;
+        latest_version: u64;
+    }
+
+    struct SyncRequest {
+        key: string;
+        value: option<bytes>;
+    }
+
+    struct SyncResponse {
+        entry: option<Entry>;
+    }
+
+    rpc Put(PutRequest) returns (PutResponse) = 0;
+    rpc Get(GetRequest) returns (GetResponse) = 1;
+    rpc Watch(WatchRequest) returns (stream Event) = 2;
+    rpc BatchPut(stream PutRequest) returns (BatchPutResponse) = 3;
+    rpc Sync(stream SyncRequest) returns (stream SyncResponse) = 4;
+}

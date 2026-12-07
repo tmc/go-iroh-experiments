@@ -1,0 +1,9 @@
+{
+  "generator": "irohidl-genrust/0.6.0",
+  "wire_digest": "blake3:dca634bb56ee73cad6df34d7aca1236cbde8cd7d477accc0ecb4bd7c84c794f6",
+  "generation_digest": "blake3:e0f5c5ec55ca970d9000e6ec2005950a68acb3c7654bfd0fd83c60dd68ca7ce7",
+  "files": {
+    "Cargo.toml": "blake3:a813c249b1d5f93db17a9ec58c60e010b79e7f7e81d227812f321ec97bc991bd",
+    "src/lib.rs": "blake3:e56a6272bb6aa870301d606d368863b88d87586205087b8ed08346f0f3b62887"
+  }
+}

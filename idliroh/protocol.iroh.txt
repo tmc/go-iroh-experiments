@@ -1,0 +1,206 @@
+# Conformance contract for the idliroh watchable KV protocol across all 4 RPC kinds.
+check protocol.iroh
+fmt protocol.iroh
+cmp stdout protocol.iroh
+
+gen go protocol.iroh gen/go
+[rust] gen rust protocol.iroh gen/rust
+exists gen/go
+[rust] exists gen/rust
+
+# Value codec vector checks across Go and Rust.
+encode go protocol.iroh value PutRequest put-req.json
+cmp stdout put-req.hex
+[rust] encode rust protocol.iroh value PutRequest put-req.json
+[rust] cmp stdout put-req.hex
+decode go protocol.iroh value PutRequest put-req.hex
+cmp stdout put-req.json
+[rust] decode rust protocol.iroh value PutRequest put-req.hex
+[rust] cmp stdout put-req.json
+
+encode go protocol.iroh value Entry entry.json
+cmp stdout entry.hex
+[rust] encode rust protocol.iroh value Entry entry.json
+[rust] cmp stdout entry.hex
+decode go protocol.iroh value Entry entry.hex
+cmp stdout entry.json
+[rust] decode rust protocol.iroh value Entry entry.hex
+[rust] cmp stdout entry.json
+
+encode go protocol.iroh value Event event.json
+cmp stdout event.hex
+[rust] encode rust protocol.iroh value Event event.json
+[rust] cmp stdout event.hex
+decode go protocol.iroh value Event event.hex
+cmp stdout event.json
+[rust] decode rust protocol.iroh value Event event.hex
+[rust] cmp stdout event.json
+
+encode go protocol.iroh value SyncRequest sync-get.json
+cmp stdout sync-get.hex
+[rust] encode rust protocol.iroh value SyncRequest sync-get.json
+[rust] cmp stdout sync-get.hex
+decode go protocol.iroh value SyncRequest sync-get.hex
+cmp stdout sync-get.json
+[rust] decode rust protocol.iroh value SyncRequest sync-get.hex
+[rust] cmp stdout sync-get.json
+
+encode go protocol.iroh value SyncRequest sync-put.json
+cmp stdout sync-put.hex
+[rust] encode rust protocol.iroh value SyncRequest sync-put.json
+[rust] cmp stdout sync-put.hex
+decode go protocol.iroh value SyncRequest sync-put.hex
+cmp stdout sync-put.json
+[rust] decode rust protocol.iroh value SyncRequest sync-put.hex
+[rust] cmp stdout sync-put.json
+
+# 2x2 Go/Rust interop: unary Put.
+interop go go protocol.iroh Put put-req.json put-resp.json
+[rust] interop go rust protocol.iroh Put put-req.json put-resp.json
+[rust] interop rust go protocol.iroh Put put-req.json put-resp.json
+[rust] interop rust rust protocol.iroh Put put-req.json put-resp.json
+
+# 2x2 Go/Rust interop: server-stream Watch (0 and 2 items).
+interop go go protocol.iroh Watch watch-req.json watch-events-0.json
+[rust] interop go rust protocol.iroh Watch watch-req.json watch-events-0.json
+[rust] interop rust go protocol.iroh Watch watch-req.json watch-events-0.json
+[rust] interop rust rust protocol.iroh Watch watch-req.json watch-events-0.json
+
+interop go go protocol.iroh Watch watch-req.json watch-events-2.json
+[rust] interop go rust protocol.iroh Watch watch-req.json watch-events-2.json
+[rust] interop rust go protocol.iroh Watch watch-req.json watch-events-2.json
+[rust] interop rust rust protocol.iroh Watch watch-req.json watch-events-2.json
+
+# 2x2 Go/Rust interop: client-stream BatchPut (0 and 2 items).
+interop go go protocol.iroh BatchPut batch-0.json batch-resp-0.json
+[rust] interop go rust protocol.iroh BatchPut batch-0.json batch-resp-0.json
+[rust] interop rust go protocol.iroh BatchPut batch-0.json batch-resp-0.json
+[rust] interop rust rust protocol.iroh BatchPut batch-0.json batch-resp-0.json
+
+interop go go protocol.iroh BatchPut batch-2.json batch-resp-2.json
+[rust] interop go rust protocol.iroh BatchPut batch-2.json batch-resp-2.json
+[rust] interop rust go protocol.iroh BatchPut batch-2.json batch-resp-2.json
+[rust] interop rust rust protocol.iroh BatchPut batch-2.json batch-resp-2.json
+
+# 2x2 Go/Rust interop: bidi-stream Sync (0 and 2 items).
+interop go go protocol.iroh Sync sync-reqs-0.json sync-resps-0.json
+[rust] interop go rust protocol.iroh Sync sync-reqs-0.json sync-resps-0.json
+[rust] interop rust go protocol.iroh Sync sync-reqs-0.json sync-resps-0.json
+[rust] interop rust rust protocol.iroh Sync sync-reqs-0.json sync-resps-0.json
+
+interop go go protocol.iroh Sync sync-reqs-2.json sync-resps-2.json
+[rust] interop go rust protocol.iroh Sync sync-reqs-2.json sync-resps-2.json
+[rust] interop rust go protocol.iroh Sync sync-reqs-2.json sync-resps-2.json
+[rust] interop rust rust protocol.iroh Sync sync-reqs-2.json sync-resps-2.json
+
+-- protocol.iroh --
+syntax "iroh-protocol/0";
+
+protocol KV {
+    wire_profile "iroh-postcard-rpc/0";
+    alpn "tmc/idliroh/0";
+    max_frame 65536;
+    max_concurrent_calls 64;
+    go_package "github.com/tmc/go-iroh-experiments/idliroh/proto";
+    rust_crate "idliroh-proto";
+
+    enum EventKind {
+        Put = 0;
+    }
+
+    struct Entry {
+        key: string;
+        value: bytes;
+        version: u64;
+    }
+
+    struct PutRequest {
+        key: string;
+        value: bytes;
+    }
+
+    struct PutResponse {
+        version: u64;
+    }
+
+    struct GetRequest {
+        key: string;
+    }
+
+    struct GetResponse {
+        entry: option<Entry>;
+    }
+
+    struct WatchRequest {
+        prefix: string;
+    }
+
+    struct Event {
+        kind: EventKind;
+        entry: Entry;
+    }
+
+    struct BatchPutResponse {
+        count: u64;
+        latest_version: u64;
+    }
+
+    struct SyncRequest {
+        key: string;
+        value: option<bytes>;
+    }
+
+    struct SyncResponse {
+        entry: option<Entry>;
+    }
+
+    rpc Put(PutRequest) returns (PutResponse) = 0;
+    rpc Get(GetRequest) returns (GetResponse) = 1;
+    rpc Watch(WatchRequest) returns (stream Event) = 2;
+    rpc BatchPut(stream PutRequest) returns (BatchPutResponse) = 3;
+    rpc Sync(stream SyncRequest) returns (stream SyncResponse) = 4;
+}
+-- put-req.json --
+{"key":"hello","value":"776f726c64"}
+-- put-req.hex --
+0568656c6c6f05776f726c64
+-- put-resp.json --
+{"version":1}
+-- entry.json --
+{"key":"hello","value":"776f726c64","version":1}
+-- entry.hex --
+0568656c6c6f05776f726c6401
+-- event.json --
+{"kind":"Put","entry":{"key":"hello","value":"776f726c64","version":1}}
+-- event.hex --
+000568656c6c6f05776f726c6401
+-- watch-req.json --
+{"prefix":"app/"}
+-- watch-events-0.json --
+[]
+-- watch-events-2.json --
+[{"kind":"Put","entry":{"key":"app/a","value":"61","version":1}},{"kind":"Put","entry":{"key":"app/b","value":"62","version":2}}]
+-- batch-0.json --
+[]
+-- batch-resp-0.json --
+{"count":0,"latest_version":0}
+-- batch-2.json --
+[{"key":"app/a","value":"61"},{"key":"app/b","value":"62"}]
+-- batch-resp-2.json --
+{"count":2,"latest_version":2}
+-- sync-get.json --
+{"key":"hello","value":null}
+-- sync-get.hex --
+0568656c6c6f00
+-- sync-put.json --
+{"key":"hello","value":"776f726c64"}
+-- sync-put.hex --
+0568656c6c6f0105776f726c64
+-- sync-reqs-0.json --
+[]
+-- sync-resps-0.json --
+[]
+-- sync-reqs-2.json --
+[{"key":"missing","value":null},{"key":"hello","value":"776f726c64"}]
+-- sync-resps-2.json --
+[{"entry":null},{"entry":{"key":"hello","value":"776f726c64","version":1}}]
