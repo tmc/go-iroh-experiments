@@ -88,6 +88,22 @@ func TestUnaryPutGet(t *testing.T) {
 	}
 }
 
+func TestHandlerErrorStreamReset(t *testing.T) {
+	ctx, client := newTestClient(t)
+
+	_, err := client.Put(ctx, &proto.PutRequest{Key: "", Value: []byte("nope")})
+	if err == nil {
+		t.Fatal("Put empty key = nil error, want stream reset")
+	}
+	se, ok := iroh.AsStreamError(err)
+	if !ok {
+		t.Fatalf("Put empty key error = %T (%v), want *iroh.StreamError", err, err)
+	}
+	if !se.Remote || se.Code != proto.ResetHandlerError {
+		t.Fatalf("Put empty key stream error = {Remote:%v Code:%d}, want {Remote:true Code:%d}", se.Remote, se.Code, proto.ResetHandlerError)
+	}
+}
+
 func TestServerStreamWatch(t *testing.T) {
 	ctx, client := newTestClient(t)
 

@@ -1,9 +1,9 @@
 {
-  "generator": "irohidl-gengo/0.5.0",
+  "generator": "irohidl-gengo/0.5.1",
   "wire_digest": "blake3:dca634bb56ee73cad6df34d7aca1236cbde8cd7d477accc0ecb4bd7c84c794f6",
-  "generation_digest": "blake3:ee6a522e19a85f227aa68b5df4e3897cb43b04eb2fcda7db449f0cef8d8692d9",
+  "generation_digest": "blake3:e6dccf3b6007efb409f11c58856bc23931b40585ecfb7d889a8625afd7fb8ea8",
   "files": {
-    "rpc.go": "blake3:fb9d5fd7e11cfef3918aff97d67f617a5a2cb82bc0823811bd2f4c55d2913193",
-    "types.go": "blake3:6e8458e2b54fa2172cb62602f519fe7c5a8bf50f4e641a8c3036c18d8f6a3833"
+    "rpc.go": "blake3:7ba4c262ee38a14b809e151f0b655d51388696db16aa2861d06cba245b76855f",
+    "types.go": "blake3:e0af2851b594900c301b9e8fd529f3d629b5ed4ed3e7083fcdfae10974209ddb"
   }
 }

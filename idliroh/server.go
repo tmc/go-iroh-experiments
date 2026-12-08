@@ -19,6 +19,9 @@ type watcher struct {
 	ch     chan proto.Event
 }
 
+// ErrEmptyKey is returned by [Store.Put] when called with an empty key.
+var ErrEmptyKey = errors.New("idliroh: empty key")
+
 // Store is an in-memory watchable key-value store implementing [proto.Handler].
 // The zero value is ready to use.
 type Store struct {
@@ -34,7 +37,11 @@ func NewStore() *Store {
 }
 
 // Put stores key and value, increments the store version, and notifies matching watchers.
+// It returns [ErrEmptyKey] if req.Key is empty.
 func (s *Store) Put(_ context.Context, _ *proto.Call, req *proto.PutRequest) (*proto.PutResponse, error) {
+	if req.Key == "" {
+		return nil, ErrEmptyKey
+	}
 	entry := s.put(req.Key, req.Value)
 	return &proto.PutResponse{Version: entry.Version}, nil
 }
