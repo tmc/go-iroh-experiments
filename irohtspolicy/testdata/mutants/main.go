@@ -6,6 +6,10 @@
 // Usage, from the irohtspolicy module root:
 //
 //	go run ./testdata/mutants [name ...]
+//
+// Mutants of the gossip adapter's tailnet test need a go-iroh with
+// gossip.WithTopicFilter; set MUTANTS_GOWORK to a go.work that provides
+// one.
 package main
 
 import (
@@ -20,12 +24,15 @@ import (
 )
 
 // A mutant is one planted fault: in File, Old is replaced by New, and the
-// test Run in package Pkg must fail.
+// test Run in package Pkg must fail. A mutant with Tags runs with those
+// build tags and with GOWORK set to $MUTANTS_GOWORK, and is skipped if
+// that is unset.
 type mutant struct {
 	Name, Fault string
 	File        string
 	Old, New    string
 	Pkg, Run    string
+	Tags        string
 }
 
 func main() {
@@ -41,6 +48,10 @@ func main() {
 	survived := 0
 	for _, m := range mutants {
 		if len(want) > 0 && !want[m.Name] {
+			continue
+		}
+		if m.Tags != "" && os.Getenv("MUTANTS_GOWORK") == "" {
+			fmt.Printf("%-18s SKIPPED needs -tags %s and MUTANTS_GOWORK\n", m.Name, m.Tags)
 			continue
 		}
 		red, out, err := m.run(tmp)
@@ -85,7 +96,14 @@ func (m mutant) run(tmp string) (red bool, out []byte, err error) {
 	if err := os.WriteFile(ovPath, ov, 0o644); err != nil {
 		return false, nil, err
 	}
-	cmd := exec.Command("go", "test", "-count=1", "-overlay", ovPath, "-run", m.Run, m.Pkg)
+	args := []string{"test", "-count=1", "-overlay", ovPath, "-run", m.Run}
+	if m.Tags != "" {
+		args = append(args, "-tags", m.Tags)
+	}
+	cmd := exec.Command("go", append(args, m.Pkg)...)
+	if m.Tags != "" {
+		cmd.Env = append(os.Environ(), "GOWORK="+os.Getenv("MUTANTS_GOWORK"))
+	}
 	out, err = cmd.CombinedOutput()
 	if bytes.Contains(out, []byte("[build failed]")) || bytes.Contains(out, []byte("[setup failed]")) {
 		return false, out, fmt.Errorf("mutant does not build:\n%s", out)

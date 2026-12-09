@@ -226,6 +226,13 @@ func (p *Policy) state(conn *iroh.Conn) *connState {
 // holds a grant that allows r. Protocols that learn only a peer's
 // endpoint ID, such as gossip, judge with it.
 func (p *Policy) PeerAllows(id key.EndpointID, r Request) bool {
+	allowed, _ := p.peerAllows(id, r)
+	return allowed
+}
+
+// peerAllows is PeerAllows, and also reports whether any live
+// connection with id is known.
+func (p *Policy) peerAllows(id key.EndpointID, r Request) (allowed, known bool) {
 	p.mu.Lock()
 	var states []*connState
 	for _, st := range p.conns {
@@ -236,10 +243,10 @@ func (p *Policy) PeerAllows(id key.EndpointID, r Request) bool {
 	p.mu.Unlock()
 	for _, st := range states {
 		if st.current().Allows(r) {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, len(states) > 0
 }
 
 func (p *Policy) refusal(reason, src string) error {

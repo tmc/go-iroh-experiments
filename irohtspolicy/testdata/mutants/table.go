@@ -169,5 +169,24 @@ func init() {
 			Pkg:   ".",
 			Run:   "TestModeB/^bind_refused_for_an_endpoint_the_caller_does_not_hold$",
 		},
+		mutant{
+			Name:  "X11-gossip-any-topic",
+			Fault: "the gossip filter ignores the topic",
+			File:  "gossip.go",
+			Old:   "Request{ALPN: gossip.ALPN, Topic: n}",
+			New:   "Request{ALPN: gossip.ALPN, Op: n[:0]}",
+			Pkg:   ".",
+			Run:   "TestGossipFilter/^other_topic$",
+		},
+		mutant{
+			Name:  "X12-gossip-open",
+			Fault: "the gossip filter allows every peer",
+			File:  "gossip.go",
+			Old:   "\t\treturn allowed || !known\n",
+			New:   "\t\treturn allowed || !known || true\n",
+			Pkg:   ".",
+			Run:   "TestGossipOverTailnet",
+			Tags:  "topicfilter",
+		},
 	)
 }
