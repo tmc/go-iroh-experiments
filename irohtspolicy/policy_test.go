@@ -12,15 +12,22 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// fakeWhoIs answers WhoIs from a table keyed by ip:port.
+// fakeWhoIs answers WhoIs from a table keyed by ip:port. Like the real
+// one, it also accepts a bare IP.
 type fakeWhoIs map[string]*apitype.WhoIsResponse
 
 func (f fakeWhoIs) WhoIs(_ context.Context, addr string) (*apitype.WhoIsResponse, error) {
-	r, ok := f[addr]
-	if !ok {
-		return nil, errors.New("no such peer")
+	if r, ok := f[addr]; ok {
+		return r, nil
 	}
-	return r, nil
+	if ip, err := netip.ParseAddr(addr); err == nil {
+		for k, r := range f {
+			if ap, err := netip.ParseAddrPort(k); err == nil && ap.Addr() == ip {
+				return r, nil
+			}
+		}
+	}
+	return nil, errors.New("no such peer")
 }
 
 func user(login string, cm tailcfg.PeerCapMap) *apitype.WhoIsResponse {

@@ -74,6 +74,14 @@ func (p *Policy) recheck(ctx context.Context) {
 
 // recheckOne judges st again and returns why it must close, or "".
 func (p *Policy) recheckOne(ctx context.Context, st *connState) string {
+	if st.bound {
+		if p.Binder == nil {
+			return "mode B is off"
+		}
+		if _, err := p.Binder.lookup(st.remote); err != nil {
+			return err.Error()
+		}
+	}
 	id, g, err := p.judge(ctx, st.addr)
 	if err != nil {
 		if ctx.Err() != nil {

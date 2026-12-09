@@ -47,6 +47,10 @@ type Policy struct {
 	// Changes, if set, signals that the netmap may have changed, which
 	// triggers an early re-check. [BusChanges] builds one from WatchIPNBus.
 	Changes func(context.Context) (<-chan struct{}, error)
+	// Binder, if set, turns on mode B: a connection with no tailnet path
+	// is admitted for an endpoint bound to a device; see [Binder]. Nil
+	// means such a connection is refused.
+	Binder *Binder
 	// Logf, if set, receives one line per decision.
 	Logf func(format string, args ...any)
 
@@ -60,6 +64,7 @@ var _ iroh.EndpointHooks = (*Policy)(nil)
 type connState struct {
 	conn   *iroh.Conn
 	addr   string // the address WhoIs is asked about
+	bound  bool   // admitted through a mode B binding
 	alpn   string
 	side   iroh.Side
 	remote key.EndpointID
@@ -88,16 +93,30 @@ func (*Policy) BeforeConnect(context.Context, netaddr.EndpointAddr, string) erro
 // AfterHandshake implements [iroh.EndpointHooks]. It finds the
 // connection's tailnet source, looks up the peer's identity and grant,
 // and refuses the connection with [irohtailnet.RejectCode] if the peer
-// may not hold it. A connection with no tailnet path is refused.
+// may not hold it. A connection with no tailnet path is refused, unless
+// Binder is set and the remote endpoint is bound to a device; then that
+// device is looked up at its tailnet address instead.
 func (p *Policy) AfterHandshake(ctx context.Context, conn *iroh.Conn) error {
-	src, ok := irohtailnet.Source(conn.Paths())
-	if !ok {
-		return p.refuse("no tailnet path", conn.RemoteID().String())
+	st := &connState{conn: conn, alpn: conn.ALPN(), side: conn.Side(), remote: conn.RemoteID()}
+	var device string
+	if src, ok := irohtailnet.Source(conn.Paths()); ok {
+		st.addr = src.String()
+	} else {
+		if p.Binder == nil {
+			return p.refuse("no tailnet path", st.remote.String())
+		}
+		bd, err := p.Binder.lookup(st.remote)
+		if err != nil {
+			return p.refuse(err.Error(), st.remote.String())
+		}
+		st.addr, st.bound, device = bd.ip.String(), true, bd.device
 	}
-	st := &connState{conn: conn, addr: src.String(), alpn: conn.ALPN(), side: conn.Side(), remote: conn.RemoteID()}
 	id, g, err := p.admit(ctx, st.addr, st.side, st.alpn)
 	if err != nil {
 		return err
+	}
+	if st.bound && id.StableID != device {
+		return p.refuse("bound device is no longer at its address", st.addr)
 	}
 	st.set(id, g)
 	p.track(st)
