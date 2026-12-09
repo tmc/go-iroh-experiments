@@ -1,6 +1,7 @@
 package irohtailnet
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -20,6 +21,12 @@ type IDInfo struct {
 	UDP uint16 `json:"udp"`
 }
 
+// A Checker decides whether the tailnet peer at remoteAddr, an ip:port,
+// may be answered, and returns who it is. [*Admit] is one.
+type Checker interface {
+	Check(ctx context.Context, remoteAddr string) (Identity, error)
+}
+
 // IDHandler serves info at [IDPath] to callers admit allows.
 //
 // It answers 421 to a request whose Host is not one of hosts (the device's
@@ -29,7 +36,7 @@ type IDInfo struct {
 // tailnet user visits can read it, and 403 to a caller admit refuses. The
 // caller is identified by WhoIs on the connection's own address; no header
 // is ever taken as identity.
-func IDHandler(admit *Admit, hosts []string, info IDInfo) http.Handler {
+func IDHandler(admit Checker, hosts []string, info IDInfo) http.Handler {
 	ok := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
 		ok[normHost(h)] = true

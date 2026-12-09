@@ -47,6 +47,10 @@ type Directory struct {
 	// Allow chooses which devices are asked. A device it does not allow is
 	// never listed.
 	Allow Allowlist
+	// Select, if set, chooses which devices are asked in place of Allow.
+	// It suits a deployment where each device's ID endpoint decides whom
+	// it answers, so the listing side need not know.
+	Select func(Identity) bool
 	// Port is the peers' ID port; zero means DefaultIDPort.
 	Port uint16
 	// MaxAge is how long a listing is used before Resolve refreshes it;
@@ -79,7 +83,7 @@ func (d *Directory) Refresh(ctx context.Context) error {
 	)
 	for _, p := range st.Peer {
 		id, ok := peerIdentity(st, p)
-		if !ok || !d.Allow.Allows(id) {
+		if !ok || !d.selects(id) {
 			continue
 		}
 		ip, ok := tailnetIPv4(p.TailscaleIPs)
@@ -184,6 +188,13 @@ func (d *Directory) fetch(ctx context.Context, ip netip.Addr) (IDInfo, error) {
 		return IDInfo{}, err
 	}
 	return info, nil
+}
+
+func (d *Directory) selects(id Identity) bool {
+	if d.Select != nil {
+		return d.Select(id)
+	}
+	return d.Allow.Allows(id)
 }
 
 func (d *Directory) logf(format string, args ...any) {

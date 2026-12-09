@@ -251,8 +251,11 @@ func (id Identity) describe() string {
 	return s
 }
 
-// tailnetSource returns the first path address that is a tailnet address of
-// this transport.
+// Source returns the tailnet ip:port among a connection's paths: the
+// first path address that is a [Transport] address on the tailnet. A
+// connection with no such path, as one over IP or a relay, has none.
+func Source(paths []iroh.PathInfo) (netip.AddrPort, bool) { return tailnetSource(paths) }
+
 func tailnetSource(paths []iroh.PathInfo) (netip.AddrPort, bool) {
 	for _, p := range paths {
 		if !p.HasAddr {
