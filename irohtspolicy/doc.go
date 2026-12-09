@@ -12,5 +12,37 @@
 // understand, so a typo or a newer field removes access instead of
 // widening it. [Grant.Allows] allows a [Request] only if a single value
 // allows its ALPN, its op and its topic; fields are never combined across
-// values, and there are no wildcards.
+// values, and there are no wildcards. Tailscale resolves groups, tags and
+// autogroups in a grant's src; this package never reads the policy file.
+//
+// # Mode A: iroh over the tailnet
+//
+// [Policy] is an [iroh.EndpointHooks] installed in place of
+// [irohtailnet.Admit] on an endpoint built with [irohtailnet.Options].
+// Each handshake is judged by one WhoIs on the connection's tailnet
+// source. [Policy.Router] runs protocol handlers with the connection's
+// live grant in the context, for [Allowed] and [GrantFrom], and
+// [BlobStore], [IRPCHandle] and [Policy.GossipFilter] apply it to ops and
+// topics. [Policy.Watch] re-checks live connections, because the tailnet
+// reports no event when a grant changes; revocation takes the control
+// server's push delay plus Policy.Recheck.
+//
+// # Mode B: iroh over the internet
+//
+// With a [Binder] set, a connection with no tailnet path is admitted for
+// an endpoint that bound itself to its device over the tailnet with
+// [Policy.Bind]. The tailnet still decides; only the data path leaves it.
+// Until a binding expires, at most [MaxBindTTL] after it is made, whoever
+// holds the endpoint's key is judged as the bound device.
+//
+// # Refusals
+//
+// Every check fails closed. A connection is refused when WhoIs fails or
+// names no user or tag, when the device is shared in from another tailnet
+// and its login is not on Policy.Local, when Policy.Local is set and does
+// not allow it, and, if accepted, when no value allows its ALPN. In mode
+// B it is also refused with no live binding, or when the bound device is
+// no longer at its address. A handler implementing
+// [iroh.AcceptingHandler] is refused by Policy.Router, since 0-RTT could
+// hand it the connection before the hooks run.
 package irohtspolicy
