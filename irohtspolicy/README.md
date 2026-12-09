@@ -124,12 +124,36 @@ must also pass.
   remote is allowed nothing it starts on that connection.
 - **Unsigned peers.** A peer outside tailnet lock gets every app capability
   stripped by tailscaled, so it fails closed.
-- **Revocation.** `Watch` re-checks every `Recheck` (default 30s), because
-  the tailnet sends no event when a grant is edited. `BusChanges` only
-  brings a re-check forward when a peer changes. The worst case is the
-  control server's push delay plus `Recheck`. On a re-check, an accepted
-  connection whose ALPN is no longer granted is closed. A narrowed op or
-  topic takes effect on the next check a handler makes.
+- **Revocation.** `Watch` re-checks live connections because the tailnet
+  sends no event when a grant is edited. `BusChanges` only brings a
+  re-check forward when a peer changes. The worst case is the control
+  server's push delay plus `Recheck`, plus up to 10% jitter. On a
+  re-check, an accepted connection whose ALPN is no longer granted is
+  closed. A narrowed op or topic takes effect on the next check a handler
+  makes.
+
+### Re-check interval and cost
+
+Set `Policy.Recheck` to a preset or to any positive duration:
+
+| Preset | Interval | Revocation lag |
+|---|---|---|
+| `RecheckStrict` | 5 s | push delay + 5.5 s |
+| `RecheckDefault` (or zero) | 30 s | push delay + 33 s |
+| `RecheckRelaxed` | 5 min | push delay + 5.5 min |
+| `RecheckHandshakeOnly` | never | until the connection closes |
+
+A re-check costs one WhoIs per peer device with live connections,
+however many connections that device has. WhoIs is a LocalAPI call.
+tsnet serves it over an in-memory listener, and tailscaled over its Unix
+socket. tailscaled answers it from the netmap and packet filter it
+already holds (`ipn/ipnlocal/local.go` `WhoIs`, and `PeerCaps` in
+`node_backend.go`). It sends nothing on the network and contacts no
+control server. Each interval is jittered by up to 10% so devices do not
+re-check in step. A Policy with no live connections does no work: `Watch`
+sleeps until a connection is admitted. `BusChanges` holds one streaming
+LocalAPI call open and polls nothing.
+
 - **Limits.**
   - Gossip filtering controls neighbors, not origins. Content from a peer
     without a grant can arrive through a neighbor that has one.

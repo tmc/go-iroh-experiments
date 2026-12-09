@@ -14,10 +14,7 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-const (
-	defaultRecheck = 30 * time.Second
-	lookupTimeout  = 5 * time.Second
-)
+const lookupTimeout = 5 * time.Second
 
 // Policy judges iroh connections by the app capability grants the tailnet
 // policy gives their peers toward this node. It implements
@@ -41,8 +38,10 @@ type Policy struct {
 	// Local, if not nil, is a local ceiling: a peer it does not allow is
 	// refused whatever its grant. Nil means the policy alone decides.
 	Local irohtailnet.Allowlist
-	// Recheck is how often [Policy.Watch] re-checks live connections;
-	// zero means 30 seconds.
+	// Recheck is how often [Policy.Watch] re-checks live connections:
+	// one of the presets [RecheckStrict], [RecheckDefault],
+	// [RecheckRelaxed] or [RecheckHandshakeOnly], or any positive
+	// duration. Zero means RecheckDefault.
 	Recheck time.Duration
 	// Changes, if set, signals that the netmap may have changed, which
 	// triggers an early re-check. [BusChanges] builds one from WatchIPNBus.
@@ -56,6 +55,7 @@ type Policy struct {
 
 	mu    sync.Mutex
 	conns map[*iroh.Conn]*connState
+	woken chan struct{} // signaled when a connection is tracked
 }
 
 var _ iroh.EndpointHooks = (*Policy)(nil)
@@ -207,6 +207,13 @@ func (p *Policy) track(st *connState) {
 		p.conns = make(map[*iroh.Conn]*connState)
 	}
 	p.conns[st.conn] = st
+	if p.woken == nil {
+		p.woken = make(chan struct{}, 1)
+	}
+	select {
+	case p.woken <- struct{}{}:
+	default:
+	}
 	p.mu.Unlock()
 	go func() {
 		<-st.conn.Context().Done()

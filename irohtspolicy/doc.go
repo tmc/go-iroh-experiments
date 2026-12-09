@@ -25,7 +25,10 @@
 // [BlobStore], [IRPCHandle] and [Policy.GossipFilter] apply it to ops and
 // topics. [Policy.Watch] re-checks live connections, because the tailnet
 // reports no event when a grant changes; revocation takes the control
-// server's push delay plus Policy.Recheck.
+// server's push delay plus Policy.Recheck, which takes the presets
+// [RecheckStrict], [RecheckDefault], [RecheckRelaxed] and
+// [RecheckHandshakeOnly] or any duration. A re-check costs one local
+// WhoIs per peer device with live connections and no network traffic.
 //
 // # Mode B: iroh over the internet
 //

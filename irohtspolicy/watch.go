@@ -2,6 +2,8 @@ package irohtspolicy
 
 import (
 	"context"
+	"math/rand/v2"
+	"net/netip"
 	"time"
 
 	"github.com/tmc/go-iroh-experiments/irohtailnet"
@@ -10,13 +12,36 @@ import (
 	"tailscale.com/ipn"
 )
 
-// Watch re-checks every live connection every Recheck, and at once when
-// Changes signals, until ctx is done. It returns ctx.Err().
+// Presets for Policy.Recheck. A re-check costs one WhoIs per peer device
+// with live connections, however many connections it has: a LocalAPI
+// call that tailscaled answers from its current netmap and packet filter
+// in memory, with no network traffic. A Policy with no live connections
+// does no work at all.
+const (
+	// RecheckStrict re-checks every 5 seconds.
+	RecheckStrict = 5 * time.Second
+	// RecheckDefault re-checks every 30 seconds, as often as
+	// irohtailnet.Directory refreshes.
+	RecheckDefault = 30 * time.Second
+	// RecheckRelaxed re-checks every 5 minutes.
+	RecheckRelaxed = 5 * time.Minute
+	// RecheckHandshakeOnly never re-checks: a connection keeps the
+	// grant it had at its handshake until it closes, and Watch returns
+	// at once.
+	RecheckHandshakeOnly time.Duration = -1
+)
+
+// Watch re-checks every live connection about every Recheck, and at once
+// when Changes signals, until ctx is done. It returns ctx.Err(), or nil
+// at once for RecheckHandshakeOnly.
 //
 // The tailnet reports no event when a grant is edited, so the timer is
 // the revocation mechanism: a policy change reaches live connections
-// within the control server's push delay plus Recheck. Changes only
-// brings a re-check forward, and Watch is correct without it.
+// within the control server's push delay plus Recheck (plus up to a tenth
+// of it, the jitter that keeps devices from re-checking in step).
+// Changes only brings a re-check forward, and Watch is correct without
+// it. While there are no live connections Watch sleeps; it wakes when one
+// is admitted.
 //
 // A re-check closes, with [irohtailnet.RejectCode], a connection whose
 // peer WhoIs no longer names or names as another device, and an accepted
@@ -24,11 +49,12 @@ import (
 // only has its grant replaced.
 func (p *Policy) Watch(ctx context.Context) error {
 	every := p.Recheck
-	if every <= 0 {
-		every = defaultRecheck
+	switch {
+	case every < 0:
+		return nil
+	case every == 0:
+		every = RecheckDefault
 	}
-	t := time.NewTicker(every)
-	defer t.Stop()
 	var changes <-chan struct{}
 	if p.Changes != nil {
 		ch, err := p.Changes(ctx)
@@ -38,11 +64,26 @@ func (p *Policy) Watch(ctx context.Context) error {
 			changes = ch
 		}
 	}
+	p.mu.Lock()
+	if p.woken == nil {
+		p.woken = make(chan struct{}, 1)
+	}
+	woken := p.woken
+	p.mu.Unlock()
+	t := time.NewTimer(jitter(every))
+	defer t.Stop()
 	for {
+		var tick <-chan time.Time
+		if p.live() {
+			tick = t.C
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-t.C:
+		case <-woken:
+			// A connection was admitted: start the timer if it was idle.
+			continue
+		case <-tick:
 		case _, ok := <-changes:
 			if !ok {
 				changes = nil
@@ -50,30 +91,77 @@ func (p *Policy) Watch(ctx context.Context) error {
 			}
 		}
 		p.recheck(ctx)
+		t.Reset(jitter(every))
 	}
 }
 
-// recheck judges every live connection again.
+// jitter returns d plus or minus up to a tenth of it.
+func jitter(d time.Duration) time.Duration {
+	if d < 10 {
+		return d
+	}
+	return d - d/10 + rand.N(d/5)
+}
+
+func (p *Policy) live() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns) > 0
+}
+
+// recheck judges every live connection again, with one WhoIs per peer
+// device however many connections it has.
 func (p *Policy) recheck(ctx context.Context) {
 	p.mu.Lock()
-	states := make([]*connState, 0, len(p.conns))
+	byDevice := make(map[string][]*connState)
 	for _, st := range p.conns {
-		states = append(states, st)
+		k := deviceKey(st.addr)
+		byDevice[k] = append(byDevice[k], st)
 	}
 	p.mu.Unlock()
-	for _, st := range states {
+	for _, states := range byDevice {
 		if ctx.Err() != nil {
 			return
 		}
-		if reason := p.recheckOne(ctx, st); reason != "" {
-			p.logf("irohtspolicy: close %s %s from %s: %s", st.side, st.alpn, st.addr, reason)
-			st.conn.CloseWithError(irohtailnet.RejectCode, reason)
+		v := p.lookup(ctx, states[0].addr)
+		for _, st := range states {
+			if reason := p.recheckOne(st, v); reason != "" {
+				p.logf("irohtspolicy: close %s %s from %s: %s", st.side, st.alpn, st.addr, reason)
+				st.conn.CloseWithError(irohtailnet.RejectCode, reason)
+			}
 		}
 	}
 }
 
-// recheckOne judges st again and returns why it must close, or "".
-func (p *Policy) recheckOne(ctx context.Context, st *connState) string {
+// deviceKey returns the IP of addr, an ip:port or an IP: WhoIs answers
+// the same for every port of a device.
+func deviceKey(addr string) string {
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().Unmap().String()
+	}
+	return addr
+}
+
+// A verdict is the result of one lookup, shared by every connection with
+// the device.
+type verdict struct {
+	id       irohtailnet.Identity
+	grant    Grant
+	err      error
+	stopping bool // the lookup failed because Watch is stopping
+}
+
+func (p *Policy) lookup(ctx context.Context, addr string) verdict {
+	id, g, err := p.judge(ctx, addr)
+	return verdict{id: id, grant: g, err: err, stopping: err != nil && ctx.Err() != nil}
+}
+
+// recheckOne applies v, the device's new verdict, to st and returns why
+// st must close, or "".
+func (p *Policy) recheckOne(st *connState, v verdict) string {
+	if v.stopping {
+		return "" // Watch is stopping; the lookup did not fail
+	}
 	if st.bound {
 		if p.Binder == nil {
 			return "mode B is off"
@@ -82,23 +170,19 @@ func (p *Policy) recheckOne(ctx context.Context, st *connState) string {
 			return err.Error()
 		}
 	}
-	id, g, err := p.judge(ctx, st.addr)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "" // Watch is stopping; the lookup did not fail
-		}
-		return err.Error()
+	if v.err != nil {
+		return v.err.Error()
 	}
 	st.mu.Lock()
 	was := st.id
 	st.mu.Unlock()
-	if id.StableID != was.StableID {
+	if v.id.StableID != was.StableID {
 		return "address now belongs to another device"
 	}
-	if st.side == iroh.SideServer && !g.Allows(Request{ALPN: st.alpn}) {
-		return describe(id) + " no longer holds a grant for " + st.alpn
+	if st.side == iroh.SideServer && !v.grant.Allows(Request{ALPN: st.alpn}) {
+		return describe(v.id) + " no longer holds a grant for " + st.alpn
 	}
-	st.set(id, g)
+	st.set(v.id, v.grant)
 	return ""
 }
 

@@ -32,7 +32,7 @@ func TestRecheckOne(t *testing.T) {
 			g, _ := Parse(gossip, testCap)
 			st := &connState{addr: alice, alpn: gossipALPN, side: tt.side}
 			st.set(irohtailnet.Identity{Login: "alice@example.com", StableID: tt.was}, g)
-			reason := p.recheckOne(context.Background(), st)
+			reason := p.recheckState(context.Background(), st)
 			if got := reason != ""; got != tt.wantClose {
 				t.Fatalf("recheck closes = %v (%q), want %v", got, reason, tt.wantClose)
 			}
@@ -64,7 +64,12 @@ func TestRecheckStopping(t *testing.T) {
 	st.set(irohtailnet.Identity{Login: "alice@example.com", StableID: "n-alice@example.com"}, g)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if reason := p.recheckOne(ctx, st); reason != "" {
+	if reason := p.recheckState(ctx, st); reason != "" {
 		t.Fatalf("recheck with a stopped context closes: %q", reason)
 	}
+}
+
+// recheckState re-checks st alone.
+func (p *Policy) recheckState(ctx context.Context, st *connState) string {
+	return p.recheckOne(st, p.lookup(ctx, st.addr))
 }

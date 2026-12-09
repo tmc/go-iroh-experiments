@@ -205,7 +205,7 @@ func TestBindingExpires(t *testing.T) {
 	st := &connState{addr: bd.ip.String(), alpn: gossipALPN, side: iroh.SideServer, remote: id, bound: true}
 	g, _ := Parse(capMap(`{"alpns":["/iroh-gossip/1"]}`), testCap)
 	st.set(irohtailnetIdentity(aliceDevice), g)
-	if reason := bt.p.recheckOne(context.Background(), st); reason != "" {
+	if reason := bt.p.recheckState(context.Background(), st); reason != "" {
 		t.Fatalf("recheck of a live binding closes: %s", reason)
 	}
 
@@ -213,7 +213,7 @@ func TestBindingExpires(t *testing.T) {
 	if _, err := bt.p.Binder.lookup(id); err == nil {
 		t.Fatal("expired binding refused: lookup still finds it")
 	}
-	if reason := bt.p.recheckOne(context.Background(), st); reason == "" {
+	if reason := bt.p.recheckState(context.Background(), st); reason == "" {
 		t.Fatal("expired binding refused: recheck keeps the connection")
 	}
 }
