@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tmc/go-iroh/iroh"
 	"github.com/tmc/go-iroh/key"
 	"github.com/tmc/go-iroh/netaddr"
 )
@@ -252,11 +253,12 @@ func (p *Policy) bind(ctx context.Context, remoteAddr string, body io.Reader) (b
 	if err != nil {
 		return bindReply{}, http.StatusBadRequest, fmt.Errorf("remote address: %w", err)
 	}
-	who, g, err := p.judge(ctx, remoteAddr)
+	acc, err := p.judge(ctx, Peer{Endpoint: id, Side: iroh.SideServer, Addr: ap})
 	if err != nil {
 		return bindReply{}, http.StatusForbidden, err
 	}
-	if g.IsZero() {
+	who := acc.id
+	if !acc.holdsAny() {
 		return bindReply{}, http.StatusForbidden, errors.New(describe(who) + " holds no grant")
 	}
 	if who.StableID != s.Device {
@@ -332,10 +334,11 @@ func (p *Policy) Bind(ctx context.Context, client *http.Client, verifier netip.A
 	if id != audience {
 		return netaddr.EndpointAddr{}, errors.New("irohtspolicy: bind reply: signed by another endpoint")
 	}
-	who, _, err := p.judge(ctx, verifier.String())
+	acc, err := p.judge(ctx, Peer{Endpoint: id, Side: iroh.SideClient, Addr: verifier})
 	if err != nil {
 		return netaddr.EndpointAddr{}, fmt.Errorf("irohtspolicy: bind: verifier: %w", err)
 	}
+	who := acc.id
 	if who.StableID != s.Device {
 		return netaddr.EndpointAddr{}, fmt.Errorf("irohtspolicy: bind reply names device %q, the verifier is %q", s.Device, who.StableID)
 	}

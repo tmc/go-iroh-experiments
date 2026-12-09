@@ -18,10 +18,14 @@ type Request struct {
 	Topic string
 }
 
-// A Grant is the parsed set of values a peer holds toward this node under
-// one capability name. The zero Grant allows nothing.
+// A Grant is what a peer may do toward this node. [Parse] returns the
+// values one authority grants under one capability name. A connection's
+// grant, from [GrantFrom], holds every authority's verdict instead, and
+// its Allows applies the rule [Policy] decides by. The zero Grant allows
+// nothing.
 type Grant struct {
-	values []value
+	values   []value
+	combined *access // a connection's verdicts, if set
 }
 
 // A value is one element of a capability's value list, as written in the
@@ -81,6 +85,9 @@ func decodeValue(b []byte) (value, error) {
 // ALPN, its Op if not empty, and its Topic if not empty. Fields are never
 // combined across values. A request with no ALPN is refused.
 func (g Grant) Allows(r Request) bool {
+	if g.combined != nil {
+		return g.combined.allows(r)
+	}
 	if r.ALPN == "" {
 		return false
 	}
@@ -106,10 +113,18 @@ func (v value) allows(r Request) bool {
 }
 
 // IsZero reports whether g holds no value, and so allows nothing.
-func (g Grant) IsZero() bool { return len(g.values) == 0 }
+func (g Grant) IsZero() bool {
+	if g.combined != nil {
+		return !g.combined.holdsAny()
+	}
+	return len(g.values) == 0
+}
 
 // String returns a short description of g for logs.
 func (g Grant) String() string {
+	if g.combined != nil {
+		return g.combined.String()
+	}
 	if g.IsZero() {
 		return "no grant"
 	}

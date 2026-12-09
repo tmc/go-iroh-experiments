@@ -113,7 +113,7 @@ func TestPolicyAdmit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Policy{WhoIs: testWhoIs(), Cap: testCap, Require: tt.require, SharedIn: tt.sharedIn, Deny: tt.deny, Logf: t.Logf}
-			_, _, err := p.admit(context.Background(), tt.addr, key.EndpointID{}, tt.side, tt.alpn)
+			err := p.admitAt(context.Background(), tt.addr, key.EndpointID{}, tt.side, tt.alpn)
 			if got := err == nil; got != tt.want {
 				t.Fatalf("admit = %v, want allowed=%v", err, tt.want)
 			}
@@ -134,10 +134,10 @@ func TestDenyEndpoint(t *testing.T) {
 	p := &Policy{WhoIs: testWhoIs(), Cap: testCap, Deny: []string{"endpoint:" + denied.String()}}
 	ctx := context.Background()
 	for _, side := range []iroh.Side{iroh.SideServer, iroh.SideClient} {
-		if _, _, err := p.admit(ctx, alice, denied, side, gossipALPN); err == nil {
+		if err := p.admitAt(ctx, alice, denied, side, gossipALPN); err == nil {
 			t.Errorf("%v: denied endpoint admitted", side)
 		}
-		if _, _, err := p.admit(ctx, alice, other, side, gossipALPN); err != nil {
+		if err := p.admitAt(ctx, alice, other, side, gossipALPN); err != nil {
 			t.Errorf("%v: other endpoint refused: %v", side, err)
 		}
 	}
@@ -150,7 +150,7 @@ func TestSetAllowlist(t *testing.T) {
 	p.SetAllowlist(irohtailnet.Allowlist{"guest@other.example", "tag:iroh-svc"})
 	ctx := context.Background()
 	for addr, want := range map[string]bool{alice: false, svc: true, guest: true, bob: false} {
-		if _, _, err := p.admit(ctx, addr, key.EndpointID{}, iroh.SideServer, gossipALPN); (err == nil) != want {
+		if err := p.admitAt(ctx, addr, key.EndpointID{}, iroh.SideServer, gossipALPN); (err == nil) != want {
 			t.Errorf("admit(%s) = %v, want allowed=%v", addr, err, want)
 		}
 	}
@@ -161,7 +161,7 @@ func TestPolicyMisconfigured(t *testing.T) {
 		"no whois": {Cap: testCap},
 		"no cap":   {WhoIs: testWhoIs()},
 	} {
-		if _, _, err := p.admit(context.Background(), alice, key.EndpointID{}, iroh.SideServer, gossipALPN); err == nil {
+		if err := p.admitAt(context.Background(), alice, key.EndpointID{}, iroh.SideServer, gossipALPN); err == nil {
 			t.Errorf("%s: admitted", name)
 		}
 	}

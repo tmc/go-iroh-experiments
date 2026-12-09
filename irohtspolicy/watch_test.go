@@ -71,5 +71,5 @@ func TestRecheckStopping(t *testing.T) {
 
 // recheckState re-checks st alone.
 func (p *Policy) recheckState(ctx context.Context, st *connState) string {
-	return p.recheckOne(st, p.lookup(ctx, st.addr))
+	return p.recheckOne(st, p.lookup(ctx, st, nil))
 }

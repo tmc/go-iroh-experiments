@@ -133,26 +133,23 @@ func (p *Policy) live() bool {
 	return len(p.conns) > 0
 }
 
-// recheck judges every live connection again, with one WhoIs per peer
-// device however many connections it has.
+// recheck judges every live connection again, asking a tailnet
+// authority once per peer device however many connections it has.
 func (p *Policy) recheck(ctx context.Context) {
 	p.mu.Lock()
-	byDevice := make(map[string][]*connState)
+	states := make([]*connState, 0, len(p.conns))
 	for _, st := range p.conns {
-		k := deviceKey(st.addr)
-		byDevice[k] = append(byDevice[k], st)
+		states = append(states, st)
 	}
 	p.mu.Unlock()
-	for _, states := range byDevice {
+	memo := make(map[string]judged)
+	for _, st := range states {
 		if ctx.Err() != nil {
 			return
 		}
-		v := p.lookup(ctx, states[0].addr)
-		for _, st := range states {
-			if reason := p.recheckOne(st, v); reason != "" {
-				p.logf("irohtspolicy: close %s %s from %s: %s", st.side, st.alpn, st.addr, reason)
-				st.conn.CloseWithError(irohtailnet.RejectCode, reason)
-			}
+		if reason := p.recheckOne(st, p.lookup(ctx, st, memo)); reason != "" {
+			p.logf("irohtspolicy: close %s %s from %s: %s", st.side, st.alpn, st.addr, reason)
+			st.conn.CloseWithError(irohtailnet.RejectCode, reason)
 		}
 	}
 }
@@ -166,23 +163,21 @@ func deviceKey(addr string) string {
 	return addr
 }
 
-// A verdict is the result of one lookup, shared by every connection with
-// the device.
-type verdict struct {
-	id       irohtailnet.Identity
-	grant    Grant
+// A verdicts is the result of judging one connection's peer again.
+type verdicts struct {
+	acc      *access
 	err      error
 	stopping bool // the lookup failed because Watch is stopping
 }
 
-func (p *Policy) lookup(ctx context.Context, addr string) verdict {
-	id, g, err := p.judge(ctx, addr)
-	return verdict{id: id, grant: g, err: err, stopping: err != nil && ctx.Err() != nil}
+func (p *Policy) lookup(ctx context.Context, st *connState, memo map[string]judged) verdicts {
+	acc, err := p.judgeWith(ctx, st.peer(), memo)
+	return verdicts{acc: acc, err: err, stopping: err != nil && ctx.Err() != nil}
 }
 
-// recheckOne applies v, the device's new verdict, to st and returns why
+// recheckOne applies v, the peer's new verdicts, to st and returns why
 // st must close, or "".
-func (p *Policy) recheckOne(st *connState, v verdict) string {
+func (p *Policy) recheckOne(st *connState, v verdicts) string {
 	if v.stopping {
 		return "" // Watch is stopping; the lookup did not fail
 	}
@@ -197,16 +192,14 @@ func (p *Policy) recheckOne(st *connState, v verdict) string {
 	if v.err != nil {
 		return v.err.Error()
 	}
-	st.mu.Lock()
-	was := st.id
-	st.mu.Unlock()
-	if v.id.StableID != was.StableID {
+	was := st.identity()
+	if v.acc.id.StableID != was.StableID {
 		return "address now belongs to another device"
 	}
-	if st.side == iroh.SideServer && !v.grant.Allows(Request{ALPN: st.alpn}) {
-		return describe(v.id) + " no longer holds a grant for " + st.alpn
+	if st.side == iroh.SideServer && !v.acc.allows(Request{ALPN: st.alpn}) {
+		return describe(v.acc.id) + " no longer holds a grant for " + st.alpn
 	}
-	st.set(v.id, v.grant)
+	st.update(v.acc)
 	return ""
 }
 

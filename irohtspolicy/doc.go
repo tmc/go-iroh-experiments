@@ -30,6 +30,17 @@
 // [RecheckHandshakeOnly] or any duration. A re-check costs one local
 // WhoIs per peer device with live connections and no network traffic.
 //
+// # Authorities
+//
+// The tailnet policy is one [Authority]: something that answers, for a
+// connection's peer, what that peer may do toward this node. [Tailnet]
+// is the tailnet's adapter, and a Policy's WhoIs and Cap describe one.
+// Each authority answers with a [Verdict]: allow with a [Grant], abstain,
+// deny, or, by returning an error, unavailable. A request is allowed only
+// if a single value of a single authority allows it; values are never
+// combined across authorities. A deny refuses the peer's key through
+// every authority.
+//
 // # Mode B: iroh over the internet
 //
 // With a [Binder] set, a connection with no tailnet path is admitted for

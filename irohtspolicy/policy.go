@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,10 @@ type Policy struct {
 	// Logf, if set, receives one line per decision.
 	Logf func(format string, args ...any)
 
+	// authorities are consulted after the tailnet policy WhoIs and Cap
+	// describe, for tests of several authorities.
+	authorities []Authority
+
 	mu    sync.Mutex
 	conns map[*iroh.Conn]*connState
 	woken chan struct{} // signaled when a connection is tracked
@@ -76,27 +81,42 @@ var _ iroh.EndpointHooks = (*Policy)(nil)
 // connState is what Policy knows about one live connection.
 type connState struct {
 	conn   *iroh.Conn
-	addr   string // the address WhoIs is asked about
+	addr   string // the tailnet address the peer is judged at
 	bound  bool   // admitted through a mode B binding
 	alpn   string
 	side   iroh.Side
 	remote key.EndpointID
 
-	mu    sync.Mutex
-	id    irohtailnet.Identity
-	grant Grant
+	mu  sync.Mutex
+	acc *access
 }
 
+// current returns what the connection's peer may do, as of now.
 func (s *connState) current() Grant {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.grant
+	return Grant{combined: s.acc}
 }
 
-func (s *connState) set(id irohtailnet.Identity, g Grant) {
+func (s *connState) identity() irohtailnet.Identity {
 	s.mu.Lock()
-	s.id, s.grant = id, g
+	defer s.mu.Unlock()
+	if s.acc == nil {
+		return irohtailnet.Identity{}
+	}
+	return s.acc.id
+}
+
+func (s *connState) update(acc *access) {
+	s.mu.Lock()
+	s.acc = acc
 	s.mu.Unlock()
+}
+
+// peer returns the Peer s is judged as.
+func (s *connState) peer() Peer {
+	ap, _ := parseAddr(s.addr)
+	return Peer{Endpoint: s.remote, Side: s.side, Addr: ap}
 }
 
 // BeforeConnect implements [iroh.EndpointHooks]. It allows every dial; the
@@ -104,93 +124,156 @@ func (s *connState) set(id irohtailnet.Identity, g Grant) {
 func (*Policy) BeforeConnect(context.Context, netaddr.EndpointAddr, string) error { return nil }
 
 // AfterHandshake implements [iroh.EndpointHooks]. It finds the
-// connection's tailnet source, looks up the peer's identity and grant,
-// and refuses the connection with [irohtailnet.RejectCode] if the peer
-// may not hold it. A connection with no tailnet path is refused, unless
-// Binder is set and the remote endpoint is bound to a device; then that
-// device is looked up at its tailnet address instead.
+// connection's tailnet source, asks every authority about the peer, and
+// refuses the connection with [irohtailnet.RejectCode] if the peer may
+// not hold it. A connection with no tailnet path is judged with no
+// tailnet address, unless Binder is set and the remote endpoint is bound
+// to a device; then it is judged at that device's tailnet address.
 func (p *Policy) AfterHandshake(ctx context.Context, conn *iroh.Conn) error {
 	st := &connState{conn: conn, alpn: conn.ALPN(), side: conn.Side(), remote: conn.RemoteID()}
+	peer := Peer{Endpoint: st.remote, Side: st.side, Paths: conn.Paths()}
 	var device string
-	if src, ok := irohtailnet.Source(conn.Paths()); ok {
-		st.addr = src.String()
-	} else {
-		if p.Binder == nil {
-			return p.refuse("no tailnet path", st.remote.String())
-		}
+	unbound := errors.New("no tailnet path")
+	if src, ok := irohtailnet.Source(peer.Paths); ok {
+		st.addr, peer.Addr = src.String(), src
+	} else if p.Binder != nil {
 		bd, err := p.Binder.lookup(st.remote)
-		if err != nil {
-			return p.refuse(err.Error(), st.remote.String())
+		if err == nil {
+			st.addr, st.bound, device = bd.ip.String(), true, bd.device
+			peer.Addr = netip.AddrPortFrom(bd.ip, 0)
+		} else {
+			unbound = err
 		}
-		st.addr, st.bound, device = bd.ip.String(), true, bd.device
 	}
-	id, g, err := p.admit(ctx, st.addr, st.remote, st.side, st.alpn)
+	if peer.Addr.IsValid() {
+		unbound = nil
+	}
+	acc, err := p.admit(ctx, peer, st.alpn, unbound)
 	if err != nil {
 		return err
 	}
-	if st.bound && id.StableID != device {
+	if st.bound && acc.id.StableID != device {
 		return p.refuse("bound device is no longer at its address", st.addr)
 	}
-	st.set(id, g)
+	st.update(acc)
 	p.track(st)
 	return nil
 }
 
-// admit decides on a new connection from the peer at addr with endpoint
-// ID remote: side is whether it was dialed or accepted, and alpn is its
-// ALPN.
-func (p *Policy) admit(ctx context.Context, addr string, remote key.EndpointID, side iroh.Side, alpn string) (irohtailnet.Identity, Grant, error) {
-	if err := p.denyEndpoint(remote); err != nil {
-		return irohtailnet.Identity{}, Grant{}, p.refuse(err.Error(), addr)
+// admit decides on a new connection from peer with ALPN alpn. If no
+// authority knows a peer with no tailnet address, noAddr, if set, is the
+// reason given: why the peer had none.
+func (p *Policy) admit(ctx context.Context, peer Peer, alpn string, noAddr error) (*access, error) {
+	src := whoisAddr(peer.Addr)
+	if !peer.Addr.IsValid() {
+		src = peer.Endpoint.String()
 	}
-	id, g, err := p.judge(ctx, addr)
+	acc, err := p.judge(ctx, peer)
 	if err != nil {
-		return id, Grant{}, p.refuse(err.Error(), addr)
+		if noAddr != nil && acc != nil && acc.refused == "" {
+			err = noAddr
+		}
+		return acc, p.refuse(err.Error(), src)
 	}
-	if side == iroh.SideServer && !g.Allows(Request{ALPN: alpn}) {
-		return id, g, p.refuse(fmt.Sprintf("%s holds no grant for %q", describe(id), alpn), addr)
+	if peer.Side == iroh.SideServer && !acc.allows(Request{ALPN: alpn}) {
+		return acc, p.refuse(fmt.Sprintf("%s holds no grant for %q", describe(acc.id), alpn), src)
 	}
-	p.logf("irohtspolicy: allow %s %s from %s (%v): %v", side, alpn, addr, describe(id), g)
-	return id, g, nil
+	p.logf("irohtspolicy: allow %s %s from %s (%v): %v", peer.Side, alpn, src, describe(acc.id), acc)
+	return acc, nil
 }
 
-// judge looks up the peer at addr and returns who it is and the grant it
-// holds toward this node. It is an error if the lookup fails, if the
-// peer is on Deny, if it is shared in and not on SharedIn by login, or if
-// Require refuses it.
-func (p *Policy) judge(ctx context.Context, addr string) (irohtailnet.Identity, Grant, error) {
-	if p.WhoIs == nil {
-		return irohtailnet.Identity{}, Grant{}, errors.New("whois: no lookup configured")
+// authorityList returns the authorities p consults: the tailnet policy
+// WhoIs and Cap describe, if either is set, then the others.
+func (p *Policy) authorityList() []Authority {
+	var as []Authority
+	if p.WhoIs != nil || p.Cap != "" {
+		as = append(as, &Tailnet{WhoIs: p.WhoIs, Cap: p.Cap, SharedIn: p.SharedIn, Logf: p.Logf})
 	}
-	if p.Cap == "" {
-		return irohtailnet.Identity{}, Grant{}, errors.New("no capability name configured")
+	return append(as, p.authorities...)
+}
+
+// judge asks every authority about peer. It returns an error if the
+// peer is refused whatever it asks: no authority knows it, it is on
+// Deny, an authority denies its key, or Require refuses it.
+func (p *Policy) judge(ctx context.Context, peer Peer) (*access, error) {
+	return p.judgeWith(ctx, peer, nil)
+}
+
+// judgeWith is judge, reusing and filling memo so that a re-check asks
+// an authority about each device once.
+func (p *Policy) judgeWith(ctx context.Context, peer Peer, memo map[string]judged) (*access, error) {
+	as := p.authorityList()
+	if len(as) == 0 {
+		return nil, errors.New("no authority configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
-	r, err := p.WhoIs.WhoIs(ctx, addr)
+	acc := &access{at: time.Now()}
+	for i, a := range as {
+		k := memoKey(i, a, peer)
+		j, ok := memo[k]
+		if !ok {
+			v, err := a.Judge(ctx, peer)
+			j = judged{name: a.Name(), v: v, err: err}
+			if memo != nil {
+				memo[k] = j
+			}
+		}
+		if isZero(acc.id) && j.err == nil {
+			acc.id = j.v.Identity
+		}
+		acc.judged = append(acc.judged, j)
+	}
+	if acc.refused = p.refusal(peer, acc); acc.refused != "" {
+		return acc, errors.New(acc.refused)
+	}
+	if !acc.known() {
+		return acc, acc.unknown()
+	}
+	return acc, nil
+}
+
+// memoKey returns the key under which authority a, the i'th, answers
+// about peer within one re-check.
+func memoKey(i int, a Authority, peer Peer) string {
+	k := fmt.Sprintf("%d %s", i, deviceKey(whoisAddr(peer.Addr)))
+	if b, ok := a.(interface{ byAddress() bool }); ok && b.byAddress() {
+		return k
+	}
+	return k + " " + peer.Endpoint.String()
+}
+
+// refusal returns why peer is refused whatever it asks, or "".
+func (p *Policy) refusal(peer Peer, acc *access) string {
+	if err := p.denyEndpoint(peer.Endpoint); err != nil {
+		return err.Error()
+	}
+	for _, j := range acc.judged {
+		if j.err == nil && j.v.Status == Deny {
+			return fmt.Sprintf("%s denies the peer: %s", j.name, j.v.Reason)
+		}
+	}
+	if isZero(acc.id) {
+		if p.Require != nil {
+			return "no tailnet identity to match the required list"
+		}
+		return ""
+	}
+	if err := p.denyIdentity(acc.id); err != nil {
+		return err.Error()
+	}
+	if p.Require != nil && !p.Require.Allows(acc.id) {
+		return fmt.Sprintf("%s is not on the required list", describe(acc.id))
+	}
+	return ""
+}
+
+// judgeAddr judges the peer at remoteAddr, an ip:port or an IP, on a TCP
+// path.
+func (p *Policy) judgeAddr(ctx context.Context, remoteAddr string) (*access, error) {
+	ap, err := parseAddr(remoteAddr)
 	if err != nil {
-		return irohtailnet.Identity{}, Grant{}, fmt.Errorf("whois %s: %w", addr, err)
+		return nil, err
 	}
-	id, err := irohtailnet.IdentityOf(r)
-	if err != nil {
-		return id, Grant{}, err
-	}
-	if err := p.denyIdentity(id); err != nil {
-		return id, Grant{}, err
-	}
-	// A grant with src "*" reaches a shared-in device too, so the
-	// policy alone never admits one: its login must be listed locally.
-	if id.Shared && !p.SharedIn.Allows(id) {
-		return id, Grant{}, fmt.Errorf("shared-in device %s is not on the shared-in list", describe(id))
-	}
-	if p.Require != nil && !p.Require.Allows(id) {
-		return id, Grant{}, fmt.Errorf("%s is not on the required list", describe(id))
-	}
-	g, errs := Parse(r.CapMap, p.Cap)
-	for _, err := range errs {
-		p.logf("irohtspolicy: %s: skipped %v", describe(id), err)
-	}
-	return id, g, nil
+	return p.judge(ctx, Peer{Addr: ap})
 }
 
 // SetAllowlist sets Require and SharedIn to l: l is what agentirc's
@@ -245,28 +328,39 @@ func (p *Policy) denyIdentity(id irohtailnet.Identity) error {
 // [irohtailnet.IDHandler]. It allows a peer that holds any valid value of
 // the capability toward this node.
 func (p *Policy) Check(ctx context.Context, remoteAddr string) (irohtailnet.Identity, error) {
-	id, g, err := p.judge(ctx, remoteAddr)
+	acc, err := p.judgeAddr(ctx, remoteAddr)
 	if err != nil {
-		return id, p.refusal(err.Error(), remoteAddr)
+		return identityOf(acc), p.refuseTCP(err.Error(), remoteAddr)
 	}
-	if g.IsZero() {
-		return id, p.refusal(describe(id)+" holds no grant", remoteAddr)
+	if !acc.holdsAny() {
+		return acc.id, p.refuseTCP(describe(acc.id)+" holds no grant", remoteAddr)
 	}
-	return id, nil
+	return acc.id, nil
 }
 
 // CheckRequest is [Policy.Check] for one request: it allows the peer at
 // remoteAddr only if its grant allows r. A TCP service names itself with
 // a pseudo-ALPN of its own, such as "irc".
 func (p *Policy) CheckRequest(ctx context.Context, remoteAddr string, r Request) (irohtailnet.Identity, error) {
-	id, g, err := p.judge(ctx, remoteAddr)
+	acc, err := p.judgeAddr(ctx, remoteAddr)
 	if err != nil {
-		return id, p.refusal(err.Error(), remoteAddr)
+		return identityOf(acc), p.refuseTCP(err.Error(), remoteAddr)
 	}
-	if !g.Allows(r) {
-		return id, p.refusal(fmt.Sprintf("%s holds no grant for %+v", describe(id), r), remoteAddr)
+	if !acc.allows(r) {
+		return acc.id, p.refuseTCP(fmt.Sprintf("%s holds no grant for %+v", describe(acc.id), r), remoteAddr)
 	}
-	return id, nil
+	return acc.id, nil
+}
+
+func isZero(id irohtailnet.Identity) bool {
+	return id.StableID == "" && id.Login == "" && len(id.Tags) == 0
+}
+
+func identityOf(acc *access) irohtailnet.Identity {
+	if acc == nil {
+		return irohtailnet.Identity{}
+	}
+	return acc.id
 }
 
 // track records st until its connection closes.
@@ -325,7 +419,7 @@ func (p *Policy) peerAllows(id key.EndpointID, r Request) (allowed, known bool) 
 	return false, len(states) > 0
 }
 
-func (p *Policy) refusal(reason, src string) error {
+func (p *Policy) refuseTCP(reason, src string) error {
 	p.logf("irohtspolicy: refuse %s: %s", src, reason)
 	return errors.New(reason)
 }
