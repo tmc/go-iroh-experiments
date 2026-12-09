@@ -77,11 +77,12 @@ func scenarios(t *testing.T, net *tailnettest.Net) {
 			check{irohtspolicy.Request{ALPN: blobsALPN, Op: irohtspolicy.OpBlobsGet}, true})
 	})
 
+	// The source is named by tag, which headscale resolves.
 	t.Run("tagged source", func(t *testing.T) {
 		other := net.Node(ctx, "svc2", tagService)
 		must(t, net.SetGrants(ctx,
 			tailnettest.Grant{Src: alice, Dst: srv, Cap: testCap, Values: []tailcfg.RawMessage{blobsGet}},
-			tailnettest.Grant{Src: other, Dst: srv, Cap: testCap, Values: []tailcfg.RawMessage{gossipAny}}))
+			tailnettest.Grant{SrcTag: tagService, Dst: srv, Cap: testCap, Values: []tailcfg.RawMessage{gossipAny}}))
 		must(t, net.WaitCaps(ctx, srv, other, testCap, gossipAny))
 		// A value with no topics allows the ALPN alone, never a topic.
 		expect(t, ctx, srv, other,

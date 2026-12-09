@@ -57,9 +57,12 @@ type Node struct {
 	Tags     []string
 }
 
-// A Grant gives Src the capability Cap toward Dst, with Values.
+// A Grant gives Src the capability Cap toward Dst, with Values. If
+// SrcTag is set, the source is every node with that tag instead, and
+// headscale resolves the tag itself.
 type Grant struct {
 	Src, Dst *Node
+	SrcTag   string
 	Cap      tailcfg.PeerCapability
 	Values   []tailcfg.RawMessage
 }
@@ -152,9 +155,7 @@ func (n *Net) Control() *testcontrol.Server {
 	return nil
 }
 
-// Node starts a device named name, advertising tags, and waits until it
-// is up. With a headscale Net, tags must be owned in its policy; see
-// [NewHeadscale].
+// Node starts a device named name with tags and waits until it is up.
 func (n *Net) Node(ctx context.Context, name string, tags ...string) *Node {
 	n.t.Helper()
 	url, authKey, advertise, err := n.ctl.join(ctx, name, tags)
@@ -292,8 +293,14 @@ func (c *testControl) setGrants(_ context.Context, nodes []*Node, grants []Grant
 			if g.Dst != dst {
 				continue
 			}
+			var srcs []string
+			for _, n := range nodes {
+				if n == g.Src || g.SrcTag != "" && slices.Contains(n.Tags, g.SrcTag) {
+					srcs = append(srcs, n.IP.String())
+				}
+			}
 			rules = append(rules, tailcfg.FilterRule{
-				SrcIPs: []string{g.Src.IP.String()},
+				SrcIPs: srcs,
 				CapGrant: []tailcfg.CapGrant{{
 					Dsts:   []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()},
 					CapMap: tailcfg.PeerCapMap{g.Cap: g.Values},

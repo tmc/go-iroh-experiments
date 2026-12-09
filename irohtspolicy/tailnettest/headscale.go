@@ -245,8 +245,12 @@ func (h *headscale) writePolicy() error {
 		for _, v := range g.Values {
 			vs = append(vs, json.RawMessage(v))
 		}
+		src := g.SrcTag
+		if src == "" {
+			src = g.Src.IP.String()
+		}
 		policy.Grants = append(policy.Grants, grant{
-			Src: []string{g.Src.IP.String()},
+			Src: []string{src},
 			Dst: []string{g.Dst.IP.String()},
 			App: map[tailcfg.PeerCapability][]json.RawMessage{g.Cap: vs},
 		})
