@@ -2,7 +2,11 @@ module github.com/tmc/go-iroh-experiments/irohtspolicy
 
 go 1.27.4
 
-require tailscale.com v1.106.1
+require (
+	github.com/tmc/go-iroh v0.6.0
+	github.com/tmc/go-iroh-experiments/irohtailnet v0.0.0-20261206070051-d7671c815aaa
+	tailscale.com v1.106.1
+)
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -28,10 +32,12 @@ require (
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/kamstrup/intmap v0.5.2 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
+	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/mdlayher/netlink v1.11.2 // indirect
 	github.com/mdlayher/socket v0.7.0 // indirect
 	github.com/mitchellh/go-ps v1.0.0 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect
+	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/safchain/ethtool v0.7.0 // indirect
 	github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect
@@ -54,6 +60,7 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
+	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
 // irohtspolicy needs irohtailnet's Source, Checker and Directory.Select,

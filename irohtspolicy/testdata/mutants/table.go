@@ -31,3 +31,44 @@ var mutants = []mutant{
 		Run:   "TestGrantAllows/^unknown_field_value_skipped$",
 	},
 }
+
+func init() {
+	mutants = append(mutants,
+		mutant{
+			Name:  "M2-whois-open",
+			Fault: "a failed WhoIs allows the connection",
+			File:  "policy.go",
+			Old:   "\tif err != nil {\n\t\treturn id, Grant{}, p.refuse(err.Error(), addr)\n\t}",
+			New:   "\tif err != nil {\n\t\treturn id, Grant{values: []value{{ALPNs: []string{alpn}}}}, nil\n\t}",
+			Pkg:   ".",
+			Run:   "TestPolicyAdmit/^unknown_source_refused$",
+		},
+		mutant{
+			Name:  "M3-skip-alpn",
+			Fault: "the handshake ignores conn.ALPN()",
+			File:  "policy.go",
+			Old:   "side == iroh.SideServer && !g.Allows(Request{ALPN: alpn})",
+			New:   "side == iroh.SideServer && g.IsZero()",
+			Pkg:   ".",
+			Run:   "TestPolicyOverTailnet/^refused_on_other_alpn$",
+		},
+		mutant{
+			Name:  "M8-0rtt",
+			Fault: "Router wraps a handler that implements iroh.AcceptingHandler",
+			File:  "router.go",
+			Old:   "if _, ok := h.(iroh.AcceptingHandler); ok {",
+			New:   "if _, ok := h.(iroh.AcceptingHandler); ok && false {",
+			Pkg:   ".",
+			Run:   "TestRouterRefusesAcceptingHandler",
+		},
+		mutant{
+			Name:  "X1-dialed-grant",
+			Fault: "a dialed connection gets a grant the remote does not hold",
+			File:  "policy.go",
+			Old:   "\tst.set(id, g)\n\tp.track(st)",
+			New:   "\tif st.side == iroh.SideClient {\n\t\tg, _ = Parse(tailcfg.PeerCapMap{p.Cap: {tailcfg.RawMessage(`{\"alpns\":[\"` + st.alpn + `\"]}`)}}, p.Cap)\n\t}\n\tst.set(id, g)\n\tp.track(st)",
+			Pkg:   ".",
+			Run:   "TestDialedWithoutGrant",
+		},
+	)
+}
