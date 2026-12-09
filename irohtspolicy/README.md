@@ -132,6 +132,12 @@ must also pass.
   closed. A narrowed op or topic takes effect on the next check a handler
   makes.
 
+- **Limits.**
+  - Gossip filtering controls neighbors, not origins. Content from a peer
+    without a grant can arrive through a neighbor that has one.
+  - Handlers that implement `iroh.AcceptingHandler` are refused, because
+    0-RTT data would reach them before the hooks run.
+
 ### Re-check interval and cost
 
 Set `Policy.Recheck` to a preset or to any positive duration:
@@ -152,13 +158,10 @@ already holds (`ipn/ipnlocal/local.go` `WhoIs`, and `PeerCaps` in
 control server. Each interval is jittered by up to 10% so devices do not
 re-check in step. A Policy with no live connections does no work: `Watch`
 sleeps until a connection is admitted. `BusChanges` holds one streaming
-LocalAPI call open and polls nothing.
-
-- **Limits.**
-  - Gossip filtering controls neighbors, not origins. Content from a peer
-    without a grant can arrive through a neighbor that has one.
-  - Handlers that implement `iroh.AcceptingHandler` are refused, because
-    0-RTT data would reach them before the hooks run.
+LocalAPI call open and polls nothing. A peer change brings the next
+re-check forward, but never to within 5 seconds of the last one, or within
+`Recheck` if that is shorter. Peer churn therefore costs at most one
+WhoIs per device per 5 seconds.
 
 ## Mode B: iroh over the internet
 

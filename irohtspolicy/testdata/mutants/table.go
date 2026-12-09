@@ -210,8 +210,8 @@ func init() {
 			Name:  "X15-idle-busy",
 			Fault: "Watch re-checks whether or not anything changed, with no timer",
 			File:  "watch.go",
-			Old:   "\t\tcase <-woken:\n\t\t\t// A connection was admitted: start the timer if it was idle.\n\t\t\tcontinue\n",
-			New:   "\t\tcase <-woken:\n\t\t\t// A connection was admitted: start the timer if it was idle.\n\t\t\tcontinue\n\t\tdefault:\n",
+			Old:   "\t\tcase <-tick:\n",
+			New:   "\t\tdefault:\n\t\t\t_ = tick\n",
 			Pkg:   ".",
 			Run:   "TestWatchLookupRate",
 		},
@@ -252,6 +252,15 @@ func init() {
 			Pkg:   "./tailnettest",
 			Run:   "TestHeadscale",
 			Env:   "TAILNETTEST_HEADSCALE",
+		},
+		mutant{
+			Name:  "X16-no-change-floor",
+			Fault: "every change event re-checks at once, so churn drives WhoIs",
+			File:  "watch.go",
+			Old:   "\t\t\tif wait := floor - time.Since(last); wait > 0 {\n",
+			New:   "\t\t\tif wait := floor - time.Since(last); wait > floor {\n",
+			Pkg:   ".",
+			Run:   "TestChangesFloor",
 		},
 	)
 }

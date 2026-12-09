@@ -39,8 +39,8 @@ const (
 // the revocation mechanism: a policy change reaches live connections
 // within the control server's push delay plus Recheck (plus up to a tenth
 // of it, the jitter that keeps devices from re-checking in step).
-// Changes only brings a re-check forward, and Watch is correct without
-// it. While there are no live connections Watch sleeps; it wakes when one
+// Changes only brings a re-check forward, never to within 5 seconds of
+// the last one, and Watch is correct without it. While there are no live connections Watch sleeps; it wakes when one
 // is admitted.
 //
 // A re-check closes, with [irohtailnet.RejectCode], a connection whose
@@ -70,30 +70,54 @@ func (p *Policy) Watch(ctx context.Context) error {
 	}
 	woken := p.woken
 	p.mu.Unlock()
+	floor := min(every, changeFloor)
+	var (
+		last time.Time        // when the last re-check started
+		soon <-chan time.Time // a change's re-check, held back by floor
+	)
 	t := time.NewTimer(jitter(every))
 	defer t.Stop()
 	for {
+		live := p.live()
 		var tick <-chan time.Time
-		if p.live() {
+		if live {
 			tick = t.C
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-woken:
-			// A connection was admitted: start the timer if it was idle.
+			if !live {
+				// The first connection after an idle spell waits a
+				// whole interval, not what was left of an old one.
+				t.Reset(jitter(every))
+			}
 			continue
 		case <-tick:
+		case <-soon:
 		case _, ok := <-changes:
 			if !ok {
 				changes = nil
 				continue
 			}
+			if wait := floor - time.Since(last); wait > 0 {
+				if soon == nil {
+					soon = time.After(wait)
+				}
+				continue
+			}
 		}
+		soon = nil // this re-check serves any change held back
+		last = time.Now()
 		p.recheck(ctx)
 		t.Reset(jitter(every))
 	}
 }
+
+// changeFloor is the least time between re-checks that Changes brings
+// forward, so peer churn cannot drive WhoIs faster than one per device
+// per changeFloor (or per Recheck, if that is shorter).
+var changeFloor = 5 * time.Second
 
 // jitter returns d plus or minus up to a tenth of it.
 func jitter(d time.Duration) time.Duration {

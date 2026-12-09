@@ -115,6 +115,46 @@ func TestWatchLookupRate(t *testing.T) {
 	}
 }
 
+// A storm of change events re-checks at most once per changeFloor.
+func TestChangesFloor(t *testing.T) {
+	defer func(f time.Duration) { changeFloor = f }(changeFloor)
+	changeFloor = 100 * time.Millisecond
+	const run = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), run)
+	defer cancel()
+	who := &countingWhoIs{who: testWhoIs()}
+	storm := func(ctx context.Context) (<-chan struct{}, error) {
+		ch := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case ch <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return ch, nil
+	}
+	p := &Policy{WhoIs: who, Cap: testCap, Recheck: time.Hour, Changes: storm}
+	addConns(t, p, 4, twoDevices)
+	p.Watch(ctx)
+	limit := int(run/changeFloor) + 1
+	got := who.counts()
+	t.Logf("lookups over %v of constant change events, floor %v: %v (limit %d per device)", run, changeFloor, got, limit)
+	if len(got) != 2 {
+		t.Fatalf("lookups %v, want both devices re-checked", got)
+	}
+	for ip, n := range got {
+		if n > limit {
+			t.Errorf("device %s: %d lookups in %v, more than one per %v", ip, n, run, changeFloor)
+		}
+		if n < limit/2 {
+			t.Errorf("device %s: only %d lookups in %v; changes are not re-checking", ip, n, run)
+		}
+	}
+}
+
 func TestRecheckHandshakeOnly(t *testing.T) {
 	who := &countingWhoIs{who: testWhoIs()}
 	p := &Policy{WhoIs: who, Cap: testCap, Recheck: RecheckHandshakeOnly}
