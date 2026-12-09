@@ -218,7 +218,24 @@ device's whole filter, so a test can grant one pair alone. The filter must
 then carry the allow-all IP rule itself. `TestRawMapResponsePairGrant`
 checks this.
 
+The package `tailnettest` builds such tailnets for any test: N tsnet
+nodes, per-pair grants (`SetGrants`), `WaitCaps`, and `ShareIn` to mark a
+node as shared in from another tailnet. `tailnettest.NewHeadscale` runs
+the same scenarios against headscale 0.29.8 in a container. headscale
+compiles a real policy file, whose `app` grants it turns into the
+`CapGrant` rules tailscaled reads, so the grant-to-CapMap path is tested
+without Tailscale's control plane. It is skipped unless
+`TAILNETTEST_HEADSCALE=1` is set and `docker` reaches a daemon. Nodes,
+DERP and STUN stay on 127.0.0.1, and keys are made by that throwaway
+server. Shared-in nodes are in-process only, because headscale has no
+node sharing.
+
+```
+TAILNETTEST_HEADSCALE=1 go test -run TestHeadscale ./tailnettest
+```
+
 `go run ./testdata/mutants` applies each planted fault of the design
 through `go test -overlay`, without touching the tree. It checks that the
 named test turns red. Set `MUTANTS_GOWORK` to a go.work providing
-`gossip.WithTopicFilter` to include the gossip tailnet mutant.
+`gossip.WithTopicFilter` to include the gossip tailnet mutant, and `TAILNETTEST_HEADSCALE=1` to
+include the headscale mutants.

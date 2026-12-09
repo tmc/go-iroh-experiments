@@ -26,13 +26,15 @@ import (
 // A mutant is one planted fault: in File, Old is replaced by New, and the
 // test Run in package Pkg must fail. A mutant with Tags runs with those
 // build tags and with GOWORK set to $MUTANTS_GOWORK, and is skipped if
-// that is unset.
+// that is unset. A mutant with Env is skipped unless that environment
+// variable is set, since its test would skip and pass.
 type mutant struct {
 	Name, Fault string
 	File        string
 	Old, New    string
 	Pkg, Run    string
 	Tags        string
+	Env         string
 }
 
 func main() {
@@ -52,6 +54,10 @@ func main() {
 		}
 		if m.Tags != "" && os.Getenv("MUTANTS_GOWORK") == "" {
 			fmt.Printf("%-18s SKIPPED needs -tags %s and MUTANTS_GOWORK\n", m.Name, m.Tags)
+			continue
+		}
+		if m.Env != "" && os.Getenv(m.Env) == "" {
+			fmt.Printf("%-18s SKIPPED needs %s\n", m.Name, m.Env)
 			continue
 		}
 		red, out, err := m.run(tmp)
