@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,11 +23,12 @@ const lookupTimeout = 5 * time.Second
 // [irohtailnet.Options] or [iroh.WithHooks].
 //
 // Every connection, dialed or accepted, must come from a tailnet device
-// that WhoIs can name. A device shared in from another tailnet is refused
-// unless its exact login is on Local. An accepted connection is kept only
-// if some value of the peer's grant allows its ALPN. A dialed connection
-// is kept whatever the peer holds, because this node chose the peer, but
-// nothing the peer starts on it is allowed beyond its grant.
+// that WhoIs can name, that is not on Deny, and that Require allows if it
+// is set. A device shared in from another tailnet is refused unless its
+// exact login is on SharedIn. An accepted connection is kept only if some
+// value of the peer's grant allows its ALPN. A dialed connection is kept
+// whatever the peer holds, because this node chose the peer, but nothing
+// the peer starts on it is allowed beyond its grant.
 //
 // A Policy must not be copied after first use.
 type Policy struct {
@@ -35,9 +37,20 @@ type Policy struct {
 	// Cap is the capability name the policy file grants,
 	// such as "example.com/cap/iroh".
 	Cap tailcfg.PeerCapability
-	// Local, if not nil, is a local ceiling: a peer it does not allow is
-	// refused whatever its grant. Nil means the policy alone decides.
-	Local irohtailnet.Allowlist
+	// Require, if not nil, is a required list: a peer it does not allow
+	// is refused whatever its grant. It intersects with the policy; it
+	// never grants. Nil means the policy alone decides.
+	Require irohtailnet.Allowlist
+	// SharedIn lists the logins of devices shared in from another tailnet
+	// that may be admitted. A grant with src "*" reaches a shared-in
+	// device too, so the policy alone never admits one. Tags never match
+	// a shared-in device: they belong to the other tailnet's policy.
+	SharedIn irohtailnet.Allowlist
+	// Deny refuses a peer whatever its grant. An entry is a login,
+	// "tag:NAME", or "endpoint:" followed by an iroh endpoint ID, which
+	// refuses that key on every connection. Tags never match a shared-in
+	// device. An invalid entry refuses every peer.
+	Deny []string
 	// Recheck is how often [Policy.Watch] re-checks live connections:
 	// one of the presets [RecheckStrict], [RecheckDefault],
 	// [RecheckRelaxed] or [RecheckHandshakeOnly], or any positive
@@ -111,7 +124,7 @@ func (p *Policy) AfterHandshake(ctx context.Context, conn *iroh.Conn) error {
 		}
 		st.addr, st.bound, device = bd.ip.String(), true, bd.device
 	}
-	id, g, err := p.admit(ctx, st.addr, st.side, st.alpn)
+	id, g, err := p.admit(ctx, st.addr, st.remote, st.side, st.alpn)
 	if err != nil {
 		return err
 	}
@@ -123,9 +136,13 @@ func (p *Policy) AfterHandshake(ctx context.Context, conn *iroh.Conn) error {
 	return nil
 }
 
-// admit decides on a new connection from the peer at addr: side is
-// whether it was dialed or accepted, and alpn is its ALPN.
-func (p *Policy) admit(ctx context.Context, addr string, side iroh.Side, alpn string) (irohtailnet.Identity, Grant, error) {
+// admit decides on a new connection from the peer at addr with endpoint
+// ID remote: side is whether it was dialed or accepted, and alpn is its
+// ALPN.
+func (p *Policy) admit(ctx context.Context, addr string, remote key.EndpointID, side iroh.Side, alpn string) (irohtailnet.Identity, Grant, error) {
+	if err := p.denyEndpoint(remote); err != nil {
+		return irohtailnet.Identity{}, Grant{}, p.refuse(err.Error(), addr)
+	}
 	id, g, err := p.judge(ctx, addr)
 	if err != nil {
 		return id, Grant{}, p.refuse(err.Error(), addr)
@@ -139,7 +156,8 @@ func (p *Policy) admit(ctx context.Context, addr string, side iroh.Side, alpn st
 
 // judge looks up the peer at addr and returns who it is and the grant it
 // holds toward this node. It is an error if the lookup fails, if the
-// peer is shared in and not on Local by login, or if Local refuses it.
+// peer is on Deny, if it is shared in and not on SharedIn by login, or if
+// Require refuses it.
 func (p *Policy) judge(ctx context.Context, addr string) (irohtailnet.Identity, Grant, error) {
 	if p.WhoIs == nil {
 		return irohtailnet.Identity{}, Grant{}, errors.New("whois: no lookup configured")
@@ -157,19 +175,70 @@ func (p *Policy) judge(ctx context.Context, addr string) (irohtailnet.Identity, 
 	if err != nil {
 		return id, Grant{}, err
 	}
+	if err := p.denyIdentity(id); err != nil {
+		return id, Grant{}, err
+	}
 	// A grant with src "*" reaches a shared-in device too, so the
 	// policy alone never admits one: its login must be listed locally.
-	if id.Shared && !p.Local.Allows(id) {
-		return id, Grant{}, fmt.Errorf("shared-in device %s is not on the local list", describe(id))
+	if id.Shared && !p.SharedIn.Allows(id) {
+		return id, Grant{}, fmt.Errorf("shared-in device %s is not on the shared-in list", describe(id))
 	}
-	if p.Local != nil && !p.Local.Allows(id) {
-		return id, Grant{}, fmt.Errorf("%s is not on the local list", describe(id))
+	if p.Require != nil && !p.Require.Allows(id) {
+		return id, Grant{}, fmt.Errorf("%s is not on the required list", describe(id))
 	}
 	g, errs := Parse(r.CapMap, p.Cap)
 	for _, err := range errs {
 		p.logf("irohtspolicy: %s: skipped %v", describe(id), err)
 	}
 	return id, g, nil
+}
+
+// SetAllowlist sets Require and SharedIn to l: l is what agentirc's
+// -allow flag means alongside a policy. Every peer must be on l, and a
+// device shared in from another tailnet is admitted only if its login is
+// on l, as with l alone.
+func (p *Policy) SetAllowlist(l irohtailnet.Allowlist) {
+	p.Require = l
+	p.SharedIn = l
+}
+
+// denyEndpoint returns an error if id is on Deny, or Deny is invalid.
+func (p *Policy) denyEndpoint(id key.EndpointID) error {
+	for _, e := range p.Deny {
+		s, ok := strings.CutPrefix(e, "endpoint:")
+		if !ok {
+			continue
+		}
+		d, err := key.ParseEndpointID(s)
+		if err != nil {
+			return fmt.Errorf("invalid deny entry %q: %v", e, err)
+		}
+		if d == id {
+			return fmt.Errorf("endpoint %s is on the deny list", id)
+		}
+	}
+	return nil
+}
+
+// denyIdentity returns an error if id is on Deny, or Deny is invalid.
+func (p *Policy) denyIdentity(id irohtailnet.Identity) error {
+	var names irohtailnet.Allowlist
+	for _, e := range p.Deny {
+		if s, ok := strings.CutPrefix(e, "endpoint:"); ok {
+			if _, err := key.ParseEndpointID(s); err != nil {
+				return fmt.Errorf("invalid deny entry %q: %v", e, err)
+			}
+			continue
+		}
+		if err := (irohtailnet.Allowlist{e}).Validate(); err != nil {
+			return fmt.Errorf("deny list: %w", err)
+		}
+		names = append(names, e)
+	}
+	if names.Allows(id) {
+		return fmt.Errorf("%s is on the deny list", describe(id))
+	}
+	return nil
 }
 
 // Check implements [irohtailnet.Checker] for TCP paths such as

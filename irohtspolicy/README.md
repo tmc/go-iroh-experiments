@@ -106,8 +106,15 @@ router, _ := policy.Router(ep, handlers) // handlers read the grant via irohtspo
   `policy.CheckRequest(ctx, addr, irohtspolicy.Request{ALPN: "irc"})`.
   `"irc"` is a pseudo-ALPN.
 
-`Local`, if set, is a local ceiling: an `irohtailnet.Allowlist` that a peer
-must also pass.
+Three local lists narrow what the policy admits; none of them grants:
+
+- `Require`, if set, is a required list: an `irohtailnet.Allowlist` every
+  peer must also match. With a policy, agentirc's `-allow` means this;
+  `SetAllowlist` sets it.
+- `SharedIn` lists the logins of devices shared in from another tailnet
+  that may be admitted. `SetAllowlist` sets it to the same list.
+- `Deny` refuses a peer whatever its grant: a login, `tag:NAME`, or
+  `endpoint:ID` for one iroh endpoint key.
 
 ### Security model
 
@@ -116,7 +123,7 @@ must also pass.
   peer says in-band changes it.
 - **Default deny.** A failed WhoIs refuses the connection. So does a device
   with neither user nor tag, or a device shared in from another tailnet
-  unless its exact login is on `Local`: a grant with `src: ["*"]` reaches
+  unless its exact login is on `SharedIn`: a grant with `src: ["*"]` reaches
   shared-in devices too. An accepted connection also needs a value that
   allows its ALPN.
 - **Dialed connections.** A dialed connection is kept even if the remote

@@ -115,7 +115,7 @@ func TestInProcess(t *testing.T) {
 }
 
 // A device shared in from another tailnet is refused even with a grant,
-// unless its login is on Policy.Local.
+// unless its login is on Policy.SharedIn.
 func TestInProcessSharedIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()

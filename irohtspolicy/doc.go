@@ -41,9 +41,10 @@
 // # Refusals
 //
 // Every check fails closed. A connection is refused when WhoIs fails or
-// names no user or tag, when the device is shared in from another tailnet
-// and its login is not on Policy.Local, when Policy.Local is set and does
-// not allow it, and, if accepted, when no value allows its ALPN. In mode
+// names no user or tag, when the peer is on Policy.Deny, when the device
+// is shared in from another tailnet and its login is not on
+// Policy.SharedIn, when Policy.Require is set and does not allow it, and,
+// if accepted, when no value allows its ALPN. In mode
 // B it is also refused with no live binding, or when the bound device is
 // no longer at its address. A handler implementing
 // [iroh.AcceptingHandler] is refused by Policy.Router, since 0-RTT could

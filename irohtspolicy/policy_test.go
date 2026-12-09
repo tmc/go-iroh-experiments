@@ -8,6 +8,7 @@ import (
 
 	"github.com/tmc/go-iroh-experiments/irohtailnet"
 	"github.com/tmc/go-iroh/iroh"
+	"github.com/tmc/go-iroh/key"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 )
@@ -74,32 +75,45 @@ func testWhoIs() fakeWhoIs {
 
 func TestPolicyAdmit(t *testing.T) {
 	tests := []struct {
-		name  string
-		local irohtailnet.Allowlist
-		addr  string
-		side  iroh.Side
-		alpn  string
-		want  bool
+		name     string
+		require  irohtailnet.Allowlist
+		sharedIn irohtailnet.Allowlist
+		deny     []string
+		addr     string
+		side     iroh.Side
+		alpn     string
+		want     bool
 	}{
-		{"granted alpn", nil, alice, iroh.SideServer, gossipALPN, true},
-		{"other alpn", nil, alice, iroh.SideServer, blobsALPN, false},
-		{"identity without capability is denied", nil, bob, iroh.SideServer, gossipALPN, false},
-		{"identity without capability may be dialed", nil, bob, iroh.SideClient, gossipALPN, true},
-		{"unknown source refused", nil, ghost, iroh.SideServer, gossipALPN, false},
-		{"unknown source refused when dialed", nil, ghost, iroh.SideClient, gossipALPN, false},
-		{"tagged device by grant", nil, svc, iroh.SideServer, gossipALPN, true},
-		{"shared-in device refused despite grant", nil, guest, iroh.SideServer, gossipALPN, false},
-		{"shared-in device refused when dialed", nil, guest, iroh.SideClient, gossipALPN, false},
-		{"shared-in device by local login", irohtailnet.Allowlist{"guest@other.example"}, guest, iroh.SideServer, gossipALPN, true},
-		{"local veto", irohtailnet.Allowlist{"bob@example.com"}, alice, iroh.SideServer, gossipALPN, false},
-		{"local ceiling still needs a grant", irohtailnet.Allowlist{"bob@example.com"}, bob, iroh.SideServer, gossipALPN, false},
-		{"local tag", irohtailnet.Allowlist{"tag:iroh-svc"}, svc, iroh.SideServer, gossipALPN, true},
-		{"malformed value skipped", nil, mallory, iroh.SideServer, gossipALPN, false},
+		{"granted alpn", nil, nil, nil, alice, iroh.SideServer, gossipALPN, true},
+		{"other alpn", nil, nil, nil, alice, iroh.SideServer, blobsALPN, false},
+		{"identity without capability is denied", nil, nil, nil, bob, iroh.SideServer, gossipALPN, false},
+		{"identity without capability may be dialed", nil, nil, nil, bob, iroh.SideClient, gossipALPN, true},
+		{"unknown source refused", nil, nil, nil, ghost, iroh.SideServer, gossipALPN, false},
+		{"unknown source refused when dialed", nil, nil, nil, ghost, iroh.SideClient, gossipALPN, false},
+		{"tagged device by grant", nil, nil, nil, svc, iroh.SideServer, gossipALPN, true},
+		{"shared-in device refused despite grant", nil, nil, nil, guest, iroh.SideServer, gossipALPN, false},
+		{"shared-in device refused when dialed", nil, nil, nil, guest, iroh.SideClient, gossipALPN, false},
+		{"shared-in device by login", nil, irohtailnet.Allowlist{"guest@other.example"}, nil, guest, iroh.SideServer, gossipALPN, true},
+		{"shared-in list does not grant", nil, irohtailnet.Allowlist{"guest@other.example"}, nil, guest, iroh.SideServer, blobsALPN, false},
+		{"require refuses", irohtailnet.Allowlist{"bob@example.com"}, nil, nil, alice, iroh.SideServer, gossipALPN, false},
+		{"require refuses when dialed", irohtailnet.Allowlist{"bob@example.com"}, nil, nil, alice, iroh.SideClient, gossipALPN, false},
+		{"require still needs a grant", irohtailnet.Allowlist{"bob@example.com"}, nil, nil, bob, iroh.SideServer, gossipALPN, false},
+		{"require by tag", irohtailnet.Allowlist{"tag:iroh-svc"}, nil, nil, svc, iroh.SideServer, gossipALPN, true},
+		{"require does not admit shared-in", irohtailnet.Allowlist{"guest@other.example"}, nil, nil, guest, iroh.SideServer, gossipALPN, false},
+		{"shared-in still needs require", irohtailnet.Allowlist{"alice@example.com"}, irohtailnet.Allowlist{"guest@other.example"}, nil, guest, iroh.SideServer, gossipALPN, false},
+		{"deny by login", nil, nil, []string{"alice@example.com"}, alice, iroh.SideServer, gossipALPN, false},
+		{"deny by login when dialed", nil, nil, []string{"alice@example.com"}, alice, iroh.SideClient, gossipALPN, false},
+		{"deny by tag", nil, nil, []string{"tag:iroh-svc"}, svc, iroh.SideServer, gossipALPN, false},
+		{"deny wins over require", irohtailnet.Allowlist{"alice@example.com"}, nil, []string{"alice@example.com"}, alice, iroh.SideServer, gossipALPN, false},
+		{"deny of another peer", nil, nil, []string{"bob@example.com", "tag:other"}, alice, iroh.SideServer, gossipALPN, true},
+		{"invalid deny entry refuses all", nil, nil, []string{"bob"}, alice, iroh.SideServer, gossipALPN, false},
+		{"invalid deny endpoint refuses all", nil, nil, []string{"endpoint:nope"}, alice, iroh.SideServer, gossipALPN, false},
+		{"malformed value skipped", nil, nil, nil, mallory, iroh.SideServer, gossipALPN, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Policy{WhoIs: testWhoIs(), Cap: testCap, Local: tt.local, Logf: t.Logf}
-			_, _, err := p.admit(context.Background(), tt.addr, tt.side, tt.alpn)
+			p := &Policy{WhoIs: testWhoIs(), Cap: testCap, Require: tt.require, SharedIn: tt.sharedIn, Deny: tt.deny, Logf: t.Logf}
+			_, _, err := p.admit(context.Background(), tt.addr, key.EndpointID{}, tt.side, tt.alpn)
 			if got := err == nil; got != tt.want {
 				t.Fatalf("admit = %v, want allowed=%v", err, tt.want)
 			}
@@ -113,12 +127,41 @@ func TestPolicyAdmit(t *testing.T) {
 	}
 }
 
+// A deny entry naming an endpoint ID refuses that key, dialed or
+// accepted, whatever the device's grant.
+func TestDenyEndpoint(t *testing.T) {
+	denied, other := newKey(t).Public().EndpointID(), newKey(t).Public().EndpointID()
+	p := &Policy{WhoIs: testWhoIs(), Cap: testCap, Deny: []string{"endpoint:" + denied.String()}}
+	ctx := context.Background()
+	for _, side := range []iroh.Side{iroh.SideServer, iroh.SideClient} {
+		if _, _, err := p.admit(ctx, alice, denied, side, gossipALPN); err == nil {
+			t.Errorf("%v: denied endpoint admitted", side)
+		}
+		if _, _, err := p.admit(ctx, alice, other, side, gossipALPN); err != nil {
+			t.Errorf("%v: other endpoint refused: %v", side, err)
+		}
+	}
+}
+
+// SetAllowlist gives -allow its meaning alongside a policy: required of
+// every peer, and the way a shared-in device is admitted.
+func TestSetAllowlist(t *testing.T) {
+	p := &Policy{WhoIs: testWhoIs(), Cap: testCap}
+	p.SetAllowlist(irohtailnet.Allowlist{"guest@other.example", "tag:iroh-svc"})
+	ctx := context.Background()
+	for addr, want := range map[string]bool{alice: false, svc: true, guest: true, bob: false} {
+		if _, _, err := p.admit(ctx, addr, key.EndpointID{}, iroh.SideServer, gossipALPN); (err == nil) != want {
+			t.Errorf("admit(%s) = %v, want allowed=%v", addr, err, want)
+		}
+	}
+}
+
 func TestPolicyMisconfigured(t *testing.T) {
 	for name, p := range map[string]*Policy{
 		"no whois": {Cap: testCap},
 		"no cap":   {WhoIs: testWhoIs()},
 	} {
-		if _, _, err := p.admit(context.Background(), alice, iroh.SideServer, gossipALPN); err == nil {
+		if _, _, err := p.admit(context.Background(), alice, key.EndpointID{}, iroh.SideServer, gossipALPN); err == nil {
 			t.Errorf("%s: admitted", name)
 		}
 	}
