@@ -27,7 +27,8 @@ import (
 // test Run in package Pkg must fail. A mutant with Tags runs with those
 // build tags and with GOWORK set to $MUTANTS_GOWORK, and is skipped if
 // that is unset. A mutant with Env is skipped unless that environment
-// variable is set, since its test would skip and pass.
+// variable is set, since its test would skip and pass. A mutant with
+// Short runs its test with -short.
 type mutant struct {
 	Name, Fault string
 	File        string
@@ -35,6 +36,7 @@ type mutant struct {
 	Pkg, Run    string
 	Tags        string
 	Env         string
+	Short       bool // run the test with -short
 }
 
 func main() {
@@ -105,6 +107,9 @@ func (m mutant) run(tmp string) (red bool, out []byte, err error) {
 	args := []string{"test", "-count=1", "-overlay", ovPath, "-run", m.Run}
 	if m.Tags != "" {
 		args = append(args, "-tags", m.Tags)
+	}
+	if m.Short {
+		args = append(args, "-short")
 	}
 	cmd := exec.Command("go", append(args, m.Pkg)...)
 	if m.Tags != "" {

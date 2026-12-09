@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,18 +17,25 @@ import (
 
 const lookupTimeout = 5 * time.Second
 
-// Policy judges iroh connections by the app capability grants the tailnet
-// policy gives their peers toward this node. It implements
-// [iroh.EndpointHooks]; install it in place of [irohtailnet.Admit], with
-// [irohtailnet.Options] or [iroh.WithHooks].
+// Policy judges iroh connections by what the authorities this node
+// trusts say about their peers: the tailnet policy's app capability
+// grants toward this node, which WhoIs and Cap describe, and any others
+// in Authorities. It implements [iroh.EndpointHooks]; install it in place
+// of [irohtailnet.Admit], with [irohtailnet.Options] or [iroh.WithHooks].
 //
-// Every connection, dialed or accepted, must come from a tailnet device
-// that WhoIs can name, that is not on Deny, and that Require allows if it
-// is set. A device shared in from another tailnet is refused unless its
-// exact login is on SharedIn. An accepted connection is kept only if some
-// value of the peer's grant allows its ALPN. A dialed connection is kept
-// whatever the peer holds, because this node chose the peer, but nothing
-// the peer starts on it is allowed beyond its grant.
+// A request is allowed if the peer is not on Deny and no authority denies
+// its key, some grant authority allows the request within its ceiling,
+// and every require authority whose scope holds the request allows it.
+// An accepted connection is kept only if its ALPN is allowed. A dialed
+// connection is kept if some grant authority knows the peer, whatever it
+// grants, because this node chose the peer, and if every require
+// authority whose scope holds its ALPN allows it; nothing the peer starts
+// on it is allowed beyond its grants.
+//
+// With only WhoIs and Cap set, every connection must come from a tailnet
+// device that WhoIs can name, that is not on Deny, and that Require
+// allows if it is set. A device shared in from another tailnet is refused
+// unless its exact login is on SharedIn.
 //
 // A Policy must not be copied after first use.
 type Policy struct {
@@ -47,11 +53,17 @@ type Policy struct {
 	// device too, so the policy alone never admits one. Tags never match
 	// a shared-in device: they belong to the other tailnet's policy.
 	SharedIn irohtailnet.Allowlist
-	// Deny refuses a peer whatever its grant. An entry is a login,
-	// "tag:NAME", or "endpoint:" followed by an iroh endpoint ID, which
-	// refuses that key on every connection. Tags never match a shared-in
-	// device. An invalid entry refuses every peer.
+	// Deny refuses a peer whatever any authority says. An entry is
+	// "endpoint:" and an iroh endpoint ID, which refuses that key on
+	// every connection; an authority's name, a colon, and a login or
+	// "tag:NAME" that authority knows the peer by; or a bare login or
+	// "tag:NAME" of the tailnet WhoIs and Cap describe. Tags never match
+	// a shared-in device. A name entry also refuses a peer while its
+	// authority cannot answer. An invalid entry refuses every peer.
 	Deny []string
+	// Authorities are trusted after the tailnet policy WhoIs and Cap
+	// describe, and Require. [ParseTrust] reads them from a trust file.
+	Authorities []Trusted
 	// Recheck is how often [Policy.Watch] re-checks live connections:
 	// one of the presets [RecheckStrict], [RecheckDefault],
 	// [RecheckRelaxed] or [RecheckHandshakeOnly], or any positive
@@ -66,10 +78,6 @@ type Policy struct {
 	Binder *Binder
 	// Logf, if set, receives one line per decision.
 	Logf func(format string, args ...any)
-
-	// authorities are consulted after the tailnet policy WhoIs and Cap
-	// describe, for tests of several authorities.
-	authorities []Authority
 
 	mu    sync.Mutex
 	conns map[*iroh.Conn]*connState
@@ -175,26 +183,20 @@ func (p *Policy) admit(ctx context.Context, peer Peer, alpn string, noAddr error
 		}
 		return acc, p.refuse(err.Error(), src)
 	}
+	r := Request{ALPN: alpn}
 	if peer.Side == iroh.SideServer && !acc.allows(Request{ALPN: alpn}) {
-		return acc, p.refuse(fmt.Sprintf("%s holds no grant for %q", describe(acc.id), alpn), src)
+		return acc, p.refuse(acc.reason(r), src)
+	}
+	if peer.Side == iroh.SideClient && !acc.known(r) {
+		return acc, p.refuse(acc.reason(r), src)
 	}
 	p.logf("irohtspolicy: allow %s %s from %s (%v): %v", peer.Side, alpn, src, describe(acc.id), acc)
 	return acc, nil
 }
 
-// authorityList returns the authorities p consults: the tailnet policy
-// WhoIs and Cap describe, if either is set, then the others.
-func (p *Policy) authorityList() []Authority {
-	var as []Authority
-	if p.WhoIs != nil || p.Cap != "" {
-		as = append(as, &Tailnet{WhoIs: p.WhoIs, Cap: p.Cap, SharedIn: p.SharedIn, Logf: p.Logf})
-	}
-	return append(as, p.authorities...)
-}
-
 // judge asks every authority about peer. It returns an error if the
-// peer is refused whatever it asks: no authority knows it, it is on
-// Deny, an authority denies its key, or Require refuses it.
+// Policy is misconfigured, or the peer is refused whatever it asks: it is
+// on Deny, an authority denies its key, or no grant authority knows it.
 func (p *Policy) judge(ctx context.Context, peer Peer) (*access, error) {
 	return p.judgeWith(ctx, peer, nil)
 }
@@ -202,68 +204,20 @@ func (p *Policy) judge(ctx context.Context, peer Peer) (*access, error) {
 // judgeWith is judge, reusing and filling memo so that a re-check asks
 // an authority about each device once.
 func (p *Policy) judgeWith(ctx context.Context, peer Peer, memo map[string]judged) (*access, error) {
-	as := p.authorityList()
-	if len(as) == 0 {
-		return nil, errors.New("no authority configured")
+	c, err := p.config()
+	if err != nil {
+		return nil, fmt.Errorf("misconfigured: %w", err)
 	}
-	acc := &access{at: time.Now()}
-	for i, a := range as {
-		k := memoKey(i, a, peer)
-		j, ok := memo[k]
-		if !ok {
-			v, err := a.Judge(ctx, peer)
-			j = judged{name: a.Name(), v: v, err: err}
-			if memo != nil {
-				memo[k] = j
-			}
-		}
-		if isZero(acc.id) && j.err == nil {
-			acc.id = j.v.Identity
-		}
-		acc.judged = append(acc.judged, j)
-	}
-	if acc.refused = p.refusal(peer, acc); acc.refused != "" {
+	acc := c.judge(ctx, peer, memo)
+	if acc.refused != "" {
 		return acc, errors.New(acc.refused)
 	}
-	if !acc.known() {
-		return acc, acc.unknown()
-	}
-	return acc, nil
-}
-
-// memoKey returns the key under which authority a, the i'th, answers
-// about peer within one re-check.
-func memoKey(i int, a Authority, peer Peer) string {
-	k := fmt.Sprintf("%d %s", i, deviceKey(whoisAddr(peer.Addr)))
-	if b, ok := a.(interface{ byAddress() bool }); ok && b.byAddress() {
-		return k
-	}
-	return k + " " + peer.Endpoint.String()
-}
-
-// refusal returns why peer is refused whatever it asks, or "".
-func (p *Policy) refusal(peer Peer, acc *access) string {
-	if err := p.denyEndpoint(peer.Endpoint); err != nil {
-		return err.Error()
-	}
 	for _, j := range acc.judged {
-		if j.err == nil && j.v.Status == Deny {
-			return fmt.Sprintf("%s denies the peer: %s", j.name, j.v.Reason)
+		if j.mode == ModeGrant && j.status(acc.at) == Allow {
+			return acc, nil
 		}
 	}
-	if isZero(acc.id) {
-		if p.Require != nil {
-			return "no tailnet identity to match the required list"
-		}
-		return ""
-	}
-	if err := p.denyIdentity(acc.id); err != nil {
-		return err.Error()
-	}
-	if p.Require != nil && !p.Require.Allows(acc.id) {
-		return fmt.Sprintf("%s is not on the required list", describe(acc.id))
-	}
-	return ""
+	return acc, acc.unknown()
 }
 
 // judgeAddr judges the peer at remoteAddr, an ip:port or an IP, on a TCP
@@ -285,45 +239,6 @@ func (p *Policy) SetAllowlist(l irohtailnet.Allowlist) {
 	p.SharedIn = l
 }
 
-// denyEndpoint returns an error if id is on Deny, or Deny is invalid.
-func (p *Policy) denyEndpoint(id key.EndpointID) error {
-	for _, e := range p.Deny {
-		s, ok := strings.CutPrefix(e, "endpoint:")
-		if !ok {
-			continue
-		}
-		d, err := key.ParseEndpointID(s)
-		if err != nil {
-			return fmt.Errorf("invalid deny entry %q: %v", e, err)
-		}
-		if d == id {
-			return fmt.Errorf("endpoint %s is on the deny list", id)
-		}
-	}
-	return nil
-}
-
-// denyIdentity returns an error if id is on Deny, or Deny is invalid.
-func (p *Policy) denyIdentity(id irohtailnet.Identity) error {
-	var names irohtailnet.Allowlist
-	for _, e := range p.Deny {
-		if s, ok := strings.CutPrefix(e, "endpoint:"); ok {
-			if _, err := key.ParseEndpointID(s); err != nil {
-				return fmt.Errorf("invalid deny entry %q: %v", e, err)
-			}
-			continue
-		}
-		if err := (irohtailnet.Allowlist{e}).Validate(); err != nil {
-			return fmt.Errorf("deny list: %w", err)
-		}
-		names = append(names, e)
-	}
-	if names.Allows(id) {
-		return fmt.Errorf("%s is on the deny list", describe(id))
-	}
-	return nil
-}
-
 // Check implements [irohtailnet.Checker] for TCP paths such as
 // [irohtailnet.IDHandler]. It allows a peer that holds any valid value of
 // the capability toward this node.
@@ -333,7 +248,7 @@ func (p *Policy) Check(ctx context.Context, remoteAddr string) (irohtailnet.Iden
 		return identityOf(acc), p.refuseTCP(err.Error(), remoteAddr)
 	}
 	if !acc.holdsAny() {
-		return acc.id, p.refuseTCP(describe(acc.id)+" holds no grant", remoteAddr)
+		return acc.id, p.refuseTCP(acc.reason(Request{}), remoteAddr)
 	}
 	return acc.id, nil
 }
@@ -347,7 +262,7 @@ func (p *Policy) CheckRequest(ctx context.Context, remoteAddr string, r Request)
 		return identityOf(acc), p.refuseTCP(err.Error(), remoteAddr)
 	}
 	if !acc.allows(r) {
-		return acc.id, p.refuseTCP(fmt.Sprintf("%s holds no grant for %+v", describe(acc.id), r), remoteAddr)
+		return acc.id, p.refuseTCP(acc.reason(r), remoteAddr)
 	}
 	return acc.id, nil
 }

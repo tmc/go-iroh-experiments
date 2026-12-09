@@ -4,6 +4,7 @@
 // Usage:
 //
 //	irohtspolicy check -cap example.com/cap/iroh -as 100.101.102.103 [lists] [-alpn A [-op OP] [-topic T]]
+//	irohtspolicy check -trust trust.hujson -as 100.101.102.103 [-alpn A [-op OP] [-topic T]]
 //
 // It runs WhoIs for the -as address against the local tailscaled, prints
 // the peer's identity and each value of the capability it holds toward
@@ -18,6 +19,11 @@
 //	-require L    logins and tag:NAME entries every peer must match
 //	-shared-in L  logins of shared-in devices that may be admitted
 //	-deny L       logins, tag:NAME and endpoint:ID entries that are refused
+//
+// With -trust, the authorities and deny list come from a trust file
+// instead (see irohtspolicy.ParseTrust), and check prints each
+// authority's answer. It refuses a file ParseTrust refuses, such as one
+// that requires a remote authority for every request.
 package main
 
 import (
@@ -37,7 +43,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "check" {
-		fmt.Fprintln(os.Stderr, "usage: irohtspolicy check -cap NAME -as IP [-allow L | -require L -shared-in L] [-deny L] [-alpn A [-op OP] [-topic T]]")
+		fmt.Fprintln(os.Stderr, "usage: irohtspolicy check {-cap NAME [-allow L | -require L -shared-in L] [-deny L] | -trust FILE} -as IP [-alpn A [-op OP] [-topic T]]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
@@ -48,12 +54,21 @@ func main() {
 	fs.StringVar(&c.require, "require", "", "comma-separated `list` every peer must match")
 	fs.StringVar(&c.sharedIn, "shared-in", "", "comma-separated `logins` of shared-in devices that may be admitted")
 	fs.StringVar(&c.deny, "deny", "", "comma-separated `list` of logins, tag:NAME and endpoint:ID entries to refuse")
+	trust := fs.String("trust", "", "trust `file` naming the authorities, in place of -cap and the lists")
 	var r irohtspolicy.Request
 	fs.StringVar(&r.ALPN, "alpn", "", "`ALPN` to decide on")
 	fs.StringVar(&r.Op, "op", "", "`op` to decide on, with -alpn")
 	fs.StringVar(&r.Topic, "topic", "", "`topic` to decide on, with -alpn")
 	fs.Parse(os.Args[2:])
-	if c.cap == "" || *as == "" {
+	if *trust != "" {
+		b, err := os.ReadFile(*trust)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "irohtspolicy:", err)
+			os.Exit(1)
+		}
+		c.trust = b
+	}
+	if (c.cap == "") == (c.trust == nil) || *as == "" {
 		fs.Usage()
 		os.Exit(2)
 	}
@@ -76,10 +91,21 @@ type config struct {
 	require  string
 	sharedIn string
 	deny     string
+	trust    []byte // a trust file, in place of the others
 }
 
 // policy returns the Policy c describes, looking peers up with who.
 func (c config) policy(who irohtailnet.WhoIser) (*irohtspolicy.Policy, error) {
+	if c.trust != nil {
+		if c.cap != "" || c.allow != "" || c.require != "" || c.sharedIn != "" || c.deny != "" {
+			return nil, fmt.Errorf("-trust names every authority; give it alone")
+		}
+		t, err := irohtspolicy.ParseTrust(c.trust, irohtspolicy.TrustEnv{WhoIs: who})
+		if err != nil {
+			return nil, err
+		}
+		return &irohtspolicy.Policy{Authorities: t.Authorities, Deny: t.Deny}, nil
+	}
 	p := &irohtspolicy.Policy{WhoIs: who, Cap: tailcfg.PeerCapability(c.cap)}
 	if c.allow != "" {
 		if c.require != "" || c.sharedIn != "" {
@@ -145,19 +171,47 @@ func check(ctx context.Context, w io.Writer, who irohtailnet.WhoIser, c config, 
 	if id.Shared {
 		fmt.Fprintln(w, "shared\tyes: refused unless its login is on the shared-in list")
 	}
-	g, errs := irohtspolicy.Parse(resp.CapMap, p.Cap)
-	fmt.Fprintf(w, "grant\t%v\n", g)
-	for _, err := range errs {
-		fmt.Fprintf(w, "skipped\t%v\n", err)
+	caps := []tailcfg.PeerCapability{p.Cap}
+	if p.Cap == "" {
+		caps = nil
+		for _, t := range p.Authorities {
+			if tn, ok := t.Authority.(*irohtspolicy.Tailnet); ok {
+				caps = append(caps, tn.Cap)
+			}
+		}
+	}
+	for _, name := range caps {
+		g, errs := irohtspolicy.Parse(resp.CapMap, name)
+		fmt.Fprintf(w, "grant\t%s: %v\n", name, g)
+		for _, err := range errs {
+			fmt.Fprintf(w, "skipped\t%v\n", err)
+		}
 	}
 	if r.ALPN == "" {
 		return false, nil
 	}
-	verdict := "allow"
-	_, err = p.CheckRequest(ctx, addr, r)
+	e, err := p.Explain(ctx, addr, r)
 	if err != nil {
-		verdict = "deny: " + err.Error()
+		return false, err
+	}
+	for _, a := range e.Answers {
+		scope := "out of scope"
+		if a.InScope {
+			scope = "in scope"
+		}
+		detail := a.Verdict.Principal
+		switch {
+		case a.Err != nil:
+			detail = a.Err.Error()
+		case a.Verdict.Reason != "":
+			detail = a.Verdict.Reason
+		}
+		fmt.Fprintf(w, "%s\t%s, %s %v: %s %s\n", a.Authority, a.Mode, scope, a.Scope, a.Status, detail)
+	}
+	verdict := "allow"
+	if !e.Allowed {
+		verdict = "deny: " + e.Reason
 	}
 	fmt.Fprintf(w, "request\talpn=%q op=%q topic=%q: %s\n", r.ALPN, r.Op, r.Topic, verdict)
-	return err == nil, nil
+	return e.Allowed, nil
 }

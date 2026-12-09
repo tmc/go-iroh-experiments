@@ -36,6 +36,15 @@ func (f *fakeAuthority) Judge(_ context.Context, p Peer) (Verdict, error) {
 	return v, nil
 }
 
+// grantAll trusts each of as as a grant authority with no ceiling.
+func grantAll(as ...Authority) []Trusted {
+	var ts []Trusted
+	for _, a := range as {
+		ts = append(ts, Trusted{Authority: a, Mode: ModeGrant, Scope: AllRequests})
+	}
+	return ts
+}
+
 func grantOf(t *testing.T, values ...string) Grant {
 	t.Helper()
 	g, errs := Parse(capMap(values...), testCap)
@@ -52,7 +61,7 @@ func TestNoCrossAuthorityMerge(t *testing.T) {
 	ep := newKey(t).Public().EndpointID()
 	a := &fakeAuthority{name: "a", verdicts: map[key.EndpointID]Verdict{ep: {Status: Allow, Grant: grantOf(t, `{"alpns":["/iroh-gossip/1"],"topics":["irc:#ops"]}`)}}}
 	b := &fakeAuthority{name: "b", verdicts: map[key.EndpointID]Verdict{ep: {Status: Allow, Grant: grantOf(t, `{"alpns":["/iroh-bytes/4"],"ops":["blobs/get"]}`)}}}
-	p := &Policy{authorities: []Authority{a, b}}
+	p := &Policy{Authorities: grantAll(a, b)}
 	acc, err := p.judge(context.Background(), Peer{Endpoint: ep, Side: iroh.SideServer})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +92,7 @@ func TestAuthorityDenyIsGlobal(t *testing.T) {
 	ep := newKey(t).Public().EndpointID()
 	grants := &fakeAuthority{name: "grants", verdicts: map[key.EndpointID]Verdict{ep: {Status: Allow, Grant: grantOf(t, `{"alpns":["/iroh-gossip/1"]}`)}}}
 	log := &fakeAuthority{name: "log", verdicts: map[key.EndpointID]Verdict{ep: {Status: Deny, Reason: "revoked as compromised"}}}
-	p := &Policy{authorities: []Authority{grants, log}}
+	p := &Policy{Authorities: grantAll(grants, log)}
 	for _, side := range []iroh.Side{iroh.SideServer, iroh.SideClient} {
 		if _, err := p.admit(context.Background(), Peer{Endpoint: ep, Side: side}, gossipALPN, nil); err == nil {
 			t.Errorf("%v: a key one authority denies was admitted by another's grant", side)
@@ -100,7 +109,7 @@ func TestAuthorityDenyIsGlobal(t *testing.T) {
 func TestKnownPeerMayBeDialed(t *testing.T) {
 	known, stranger := newKey(t).Public().EndpointID(), newKey(t).Public().EndpointID()
 	a := &fakeAuthority{name: "a", verdicts: map[key.EndpointID]Verdict{known: {Status: Allow}}}
-	p := &Policy{authorities: []Authority{a}}
+	p := &Policy{Authorities: grantAll(a)}
 	ctx := context.Background()
 	if _, err := p.admit(ctx, Peer{Endpoint: known, Side: iroh.SideClient}, gossipALPN, nil); err != nil {
 		t.Errorf("dialed known peer refused: %v", err)
@@ -118,7 +127,7 @@ func TestKnownPeerMayBeDialed(t *testing.T) {
 func TestRecheckJudgesEachEndpoint(t *testing.T) {
 	granted, other := newKey(t).Public().EndpointID(), newKey(t).Public().EndpointID()
 	a := &fakeAuthority{name: "a", verdicts: map[key.EndpointID]Verdict{granted: {Status: Allow, Grant: grantOf(t, `{"alpns":["/iroh-gossip/1"]}`)}}}
-	p := &Policy{authorities: []Authority{a}}
+	p := &Policy{Authorities: grantAll(a)}
 	memo := map[string]judged{}
 	ctx := context.Background()
 	for _, ep := range []key.EndpointID{granted, other} {

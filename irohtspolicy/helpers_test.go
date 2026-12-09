@@ -16,7 +16,7 @@ func (s *connState) set(id irohtailnet.Identity, g Grant) {
 	s.update(&access{
 		at:     time.Now(),
 		id:     id,
-		judged: []judged{{name: "tailnet", v: Verdict{Status: Allow, Principal: describe(id), Names: names(id), Identity: id, Grant: g}}},
+		judged: []judged{{name: "tailnet", mode: ModeGrant, scope: AllRequests, v: Verdict{Status: Allow, Principal: describe(id), Names: names(id), Identity: id, Grant: g}}},
 	})
 }
 

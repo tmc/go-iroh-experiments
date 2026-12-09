@@ -134,3 +134,49 @@ func TestCheckConfigRefused(t *testing.T) {
 		}
 	}
 }
+
+// check -trust decides through the trust file and prints every
+// authority's answer.
+func TestCheckTrust(t *testing.T) {
+	who := fakeWhoIs{
+		"100.64.0.1": peer("alice@example.com", false),
+		"100.64.0.2": peer("bob@example.com", false),
+	}
+	for _, r := range who {
+		r.CapMap = tailcfg.PeerCapMap{name: {`{"alpns":["irc"]}`, `{"alpns":["/iroh-gossip/1"]}`}}
+	}
+	trust := []byte(`{
+	  "authorities": {
+	    "corp": { "kind": "tailnet", "cap": "example.com/cap/iroh", "mode": "grant", "ceiling": "all" },
+	    "me":   { "kind": "local", "mode": "require", "scope": [{"alpns": ["irc"]}], "allow": ["corp:alice@example.com"] },
+	  },
+	}`)
+	tests := []struct {
+		addr, alpn string
+		want       bool
+		out        string
+	}{
+		{"100.64.0.1", "irc", true, "me\trequire, in scope alpns=[irc]: allow corp:alice@example.com"},
+		{"100.64.0.2", "irc", false, "required authority me refuses"},
+		{"100.64.0.2", "/iroh-gossip/1", true, "me\trequire, out of scope"},
+	}
+	for _, tt := range tests {
+		var buf bytes.Buffer
+		ok, err := check(context.Background(), &buf, who, config{trust: trust}, tt.addr, irohtspolicy.Request{ALPN: tt.alpn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok != tt.want || !bytes.Contains(buf.Bytes(), []byte(tt.out)) {
+			t.Errorf("%s %s: ok=%v, want %v; output lacks %q:\n%s", tt.addr, tt.alpn, ok, tt.want, tt.out, buf.String())
+		}
+	}
+	for _, c := range []config{
+		{trust: trust, cap: string(name)},
+		{trust: trust, deny: "bob@example.com"},
+		{trust: []byte(`{"authorities": {"corp": {"kind": "tailnet", "cap": "c", "mode": "require", "scope": "all"}}}`)},
+	} {
+		if _, err := check(context.Background(), new(bytes.Buffer), who, c, "100.64.0.1", irohtspolicy.Request{ALPN: "irc"}); err == nil {
+			t.Errorf("check accepted %+v", c)
+		}
+	}
+}

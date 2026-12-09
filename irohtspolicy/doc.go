@@ -34,12 +34,23 @@
 //
 // The tailnet policy is one [Authority]: something that answers, for a
 // connection's peer, what that peer may do toward this node. [Tailnet]
-// is the tailnet's adapter, and a Policy's WhoIs and Cap describe one.
-// Each authority answers with a [Verdict]: allow with a [Grant], abstain,
-// deny, or, by returning an error, unavailable. A request is allowed only
-// if a single value of a single authority allows it; values are never
-// combined across authorities. A deny refuses the peer's key through
-// every authority.
+// is the tailnet's adapter, and a Policy's WhoIs and Cap describe one;
+// [Local] is a list the node owner keeps. Each authority answers with a
+// [Verdict]: allow with a [Grant], abstain, deny, or, by returning an
+// error, unavailable. A Policy trusts each authority as a [Trusted], in a
+// [Mode] and within a [Scope]:
+//
+//   - a peer on Policy.Deny, or whose key an authority denies, is refused
+//     first, whatever any authority grants;
+//   - then some grant authority must allow the request, within its
+//     ceiling, by a single value of its own grant;
+//   - then every require authority whose scope holds the request must
+//     allow it too. A require authority never grants.
+//
+// Values are never combined across authorities. An unavailable
+// authority allows nothing, so its outage refuses only what it granted
+// or gated. [ParseTrust] reads the authorities from a strict trust file,
+// and [Policy.Explain] says what each one answered.
 //
 // # Mode B: iroh over the internet
 //
@@ -51,11 +62,14 @@
 //
 // # Refusals
 //
-// Every check fails closed. A connection is refused when WhoIs fails or
-// names no user or tag, when the peer is on Policy.Deny, when the device
-// is shared in from another tailnet and its login is not on
-// Policy.SharedIn, when Policy.Require is set and does not allow it, and,
-// if accepted, when no value allows its ALPN. In mode
+// Every check fails closed. With only WhoIs and Cap set, a connection is
+// refused when WhoIs fails or names no user or tag, when the peer is on
+// Policy.Deny, when the device is shared in from another tailnet and its
+// login is not on Policy.SharedIn, when Policy.Require is set and does
+// not allow it, and, if accepted, when no value allows its ALPN. A
+// misconfigured Policy refuses every connection, and a deny entry naming
+// a principal also refuses while its authority cannot say who the peer
+// is. In mode
 // B it is also refused with no live binding, or when the bound device is
 // no longer at its address. A handler implementing
 // [iroh.AcceptingHandler] is refused by Policy.Router, since 0-RTT could

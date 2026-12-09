@@ -116,6 +116,44 @@ Three local lists narrow what the policy admits; none of them grants:
 - `Deny` refuses a peer whatever its grant: a login, `tag:NAME`, or
   `endpoint:ID` for one iroh endpoint key.
 
+### Several authorities
+
+The tailnet policy is one `Authority`. `Policy.Authorities` trusts
+others, each as a `Trusted` with a mode and a scope:
+
+- A **grant** authority allows what its own grant allows, within its
+  ceiling. One grant authority must allow a request; values are never
+  merged across authorities.
+- A **require** authority gates the requests in its scope: every one
+  whose scope holds a request must allow it too. It never grants.
+- `Deny`, and an authority answering `Deny` for a key, refuse the peer
+  first. A deny entry naming a principal also refuses while its authority
+  cannot say who the peer is.
+
+An unavailable authority allows nothing, so its outage refuses only what
+it granted or gated, and what a `Local` list naming its principals
+covers. `ParseTrust` reads the configuration from a HuJSON trust file:
+
+```hujson
+{
+  "authorities": {
+    "corp": { "kind": "tailnet", "cap": "example.com/cap/iroh",
+              "mode": "grant", "ceiling": "all" },
+    "me":   { "kind": "local", "mode": "require",
+              "scope": [{ "alpns": ["irc"] }],
+              "allow": ["corp:alice@example.com", "endpoint:9a41…"] },
+  },
+  "deny": ["corp:carol@example.com"],
+  "sharedIn": { "corp": ["dana@partner.example"] },
+}
+```
+
+The parser is strict: unknown fields, unknown or unimplemented kinds
+(`membership`, `roompolicy`; `token` is reserved), a missing ceiling or
+scope, and unqualified entries refuse the whole file. A remote authority
+may not be required for every request. `irohtspolicy check -trust FILE
+-as IP -alpn A` prints every authority's answer.
+
 ### Security model
 
 - **Who.** Every packet arrives through WireGuard, which ties its source

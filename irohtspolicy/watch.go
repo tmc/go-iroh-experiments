@@ -196,8 +196,12 @@ func (p *Policy) recheckOne(st *connState, v verdicts) string {
 	if v.acc.id.StableID != was.StableID {
 		return "address now belongs to another device"
 	}
-	if st.side == iroh.SideServer && !v.acc.allows(Request{ALPN: st.alpn}) {
-		return describe(v.acc.id) + " no longer holds a grant for " + st.alpn
+	r := Request{ALPN: st.alpn}
+	if st.side == iroh.SideServer && !v.acc.allows(r) {
+		return "no longer allowed: " + v.acc.reason(r)
+	}
+	if st.side == iroh.SideClient && !v.acc.known(r) {
+		return "no longer allowed: " + v.acc.reason(r)
 	}
 	st.update(v.acc)
 	return ""

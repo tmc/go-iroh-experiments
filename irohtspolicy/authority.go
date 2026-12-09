@@ -104,15 +104,19 @@ type Verdict struct {
 	Reason string
 }
 
-// A judged is one authority's answer for one peer.
+// A judged is one authority's answer for one peer, with the mode and
+// scope the node trusts it in.
 type judged struct {
-	name string
-	v    Verdict
-	err  error // the authority could not answer
+	name     string
+	mode     Mode
+	scope    Scope
+	maxStale time.Duration
+	v        Verdict
+	err      error // the authority could not answer
 }
 
-// status returns j's status at now: an error or an expired verdict is
-// Unavailable.
+// status returns j's status at now. An error, an expired verdict, and
+// one older than maxStale are Unavailable.
 func (j judged) status(now time.Time) Status {
 	if j.err != nil || j.v.Status == Unavailable {
 		return Unavailable
@@ -120,7 +124,15 @@ func (j judged) status(now time.Time) Status {
 	if !j.v.Expires.IsZero() && !now.Before(j.v.Expires) {
 		return Unavailable
 	}
+	if j.maxStale > 0 && !j.v.Fresh.IsZero() && now.Sub(j.v.Fresh) > j.maxStale {
+		return Unavailable
+	}
 	return j.v.Status
+}
+
+// grants reports whether j's own verdict allows r.
+func (j judged) grants(r Request, now time.Time) bool {
+	return j.status(now) == Allow && j.v.Grant.Allows(r)
 }
 
 // An access is what one peer may do toward this node: each authority's
@@ -128,55 +140,139 @@ func (j judged) status(now time.Time) Status {
 type access struct {
 	judged  []judged
 	at      time.Time            // when the verdicts were taken
-	refused string               // non-empty: refused whatever it asks
-	id      irohtailnet.Identity // the tailnet identity, if any authority found one
+	refused string               // non-empty: on the deny list, or denied by an authority
+	id      irohtailnet.Identity // the tailnet identity, if an authority found one
 }
 
-// allows reports whether r is allowed: the peer is not refused, and the
-// grant of a single authority that allows the peer allows r.
+// allows reports whether r is allowed. This is the combination rule:
+//
+//   - a peer that is refused (the deny list, or a Deny verdict) is
+//     refused first, whatever any authority grants;
+//   - then some grant authority must allow r, with r within its ceiling,
+//     by a single value of its own grant;
+//   - then every require authority whose scope holds r must allow r.
+//
+// An unavailable authority allows nothing: a grant authority's outage
+// removes only its own grants, and a require authority's outage refuses
+// only within its scope.
 func (a *access) allows(r Request) bool {
-	if a == nil || a.refused != "" || r.ALPN == "" {
+	if a == nil || r.ALPN == "" {
 		return false
 	}
+	if a.refused != "" {
+		return false
+	}
+	granted := a.granted(r)
 	for _, j := range a.judged {
-		if j.status(a.at) == Allow && j.v.Grant.Allows(r) {
+		if j.mode != ModeRequire {
+			continue
+		}
+		if !j.scope.Contains(r) {
+			continue
+		}
+		if !j.grants(r, a.at) {
+			return false
+		}
+	}
+	return granted
+}
+
+// granted reports whether a single grant authority allows r within its
+// ceiling.
+func (a *access) granted(r Request) bool {
+	for _, j := range a.judged {
+		if j.mode != ModeGrant {
+			continue
+		}
+		if j.scope.Contains(r) && j.grants(r, a.at) {
 			return true
 		}
 	}
 	return false
 }
 
-// known reports whether some authority knows the peer, so that a
-// connection this node dialed is kept.
-func (a *access) known() bool {
+// known reports whether a connection this node dialed for r, a request
+// naming only its ALPN, is kept: the peer is not refused, some grant
+// authority knows it, whatever it grants, and every require authority
+// whose scope holds r allows it.
+func (a *access) known(r Request) bool {
 	if a == nil || a.refused != "" {
 		return false
 	}
 	for _, j := range a.judged {
-		if j.status(a.at) == Allow {
+		if j.mode == ModeRequire && j.scope.Contains(r) && j.status(a.at) != Allow {
+			return false
+		}
+	}
+	for _, j := range a.judged {
+		if j.mode == ModeGrant && j.status(a.at) == Allow {
 			return true
 		}
 	}
 	return false
 }
 
-// holdsAny reports whether some authority grants the peer anything.
+// holdsAny reports whether the peer may do something: it is not refused,
+// some grant authority grants it something within its ceiling, and every
+// require authority whose scope holds every request allows it.
 func (a *access) holdsAny() bool {
 	if a == nil || a.refused != "" {
 		return false
 	}
 	for _, j := range a.judged {
-		if j.status(a.at) == Allow && !j.v.Grant.IsZero() {
+		if j.mode == ModeRequire && j.scope.IsAll() && j.status(a.at) != Allow {
+			return false
+		}
+	}
+	for _, j := range a.judged {
+		if j.mode == ModeGrant && j.status(a.at) == Allow && j.scope.clips(j.v.Grant) {
 			return true
 		}
 	}
 	return false
 }
 
-// unknown returns why no authority knows the peer.
+// reason returns why r is refused, for logs.
+func (a *access) reason(r Request) string {
+	if a.refused != "" {
+		return a.refused
+	}
+	for _, j := range a.judged {
+		in := j.scope.Contains(r)
+		if r.ALPN == "" {
+			in = j.scope.IsAll()
+		}
+		if j.mode == ModeRequire && in && j.status(a.at) != Allow {
+			why := j.v.Reason
+			if j.err != nil {
+				why = j.err.Error()
+			}
+			if why == "" {
+				why = "it does not allow " + describeRequest(r)
+			}
+			return fmt.Sprintf("required authority %s refuses: %s", j.name, why)
+		}
+	}
+	if r.ALPN == "" {
+		return describe(a.id) + " holds no grant"
+	}
+	return fmt.Sprintf("%s holds no grant for %s", describe(a.id), describeRequest(r))
+}
+
+func describeRequest(r Request) string {
+	if r.Op == "" && r.Topic == "" {
+		return fmt.Sprintf("%q", r.ALPN)
+	}
+	return fmt.Sprintf("%+v", r)
+}
+
+// unknown returns why no grant authority knows the peer.
 func (a *access) unknown() error {
 	var errs []string
 	for _, j := range a.judged {
+		if j.mode != ModeGrant {
+			continue
+		}
 		switch {
 		case j.err != nil:
 			errs = append(errs, j.err.Error())
@@ -202,7 +298,11 @@ func (a *access) String() string {
 			b.WriteString("; ")
 		}
 		if len(a.judged) > 1 {
-			b.WriteString(j.name + ": ")
+			b.WriteString(j.name)
+			if j.mode == ModeRequire {
+				b.WriteString(" (require)")
+			}
+			b.WriteString(": ")
 		}
 		switch s := j.status(a.at); s {
 		case Allow:
@@ -215,4 +315,65 @@ func (a *access) String() string {
 		b.WriteString("; refused: " + a.refused)
 	}
 	return b.String()
+}
+
+// An Explanation is how a [Policy] decided one request from one peer.
+type Explanation struct {
+	// Allowed is the decision: what [Policy.CheckRequest] decides.
+	Allowed bool
+	// Reason says why the request was refused; it is "" if Allowed.
+	Reason string
+	// Identity is the tailnet identity an authority found, if any.
+	Identity irohtailnet.Identity
+	// Answers are the authorities' parts, in the order they are trusted.
+	Answers []Answer
+}
+
+// An Answer is one authority's part in a decision.
+type Answer struct {
+	Authority string
+	Mode      Mode
+	Scope     Scope
+	// InScope reports whether the request is within Scope.
+	InScope bool
+	// Status is the authority's answer to the request: Allow only if its
+	// own grant allows the request, Abstain if it allows the peer other
+	// things, or its verdict's Status.
+	Status  Status
+	Verdict Verdict
+	// Err is why the authority could not answer.
+	Err error
+}
+
+// Explain decides r from the peer at remoteAddr, as [Policy.CheckRequest]
+// does, and says how. It returns an error only if remoteAddr is not an
+// address or the Policy is misconfigured.
+func (p *Policy) Explain(ctx context.Context, remoteAddr string, r Request) (Explanation, error) {
+	acc, err := p.judgeAddr(ctx, remoteAddr)
+	if acc == nil {
+		return Explanation{}, err
+	}
+	e := Explanation{Allowed: err == nil && acc.allows(r), Identity: acc.id}
+	switch {
+	case err != nil:
+		e.Reason = err.Error()
+	case !e.Allowed:
+		e.Reason = acc.reason(r)
+	}
+	for _, j := range acc.judged {
+		st := j.status(acc.at)
+		if st == Allow && !j.v.Grant.Allows(r) {
+			st = Abstain
+		}
+		e.Answers = append(e.Answers, Answer{
+			Authority: j.name,
+			Mode:      j.mode,
+			Scope:     j.scope,
+			InScope:   j.scope.Contains(r),
+			Status:    st,
+			Verdict:   j.v,
+			Err:       j.err,
+		})
+	}
+	return e, nil
 }

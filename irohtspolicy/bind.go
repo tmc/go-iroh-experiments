@@ -259,7 +259,7 @@ func (p *Policy) bind(ctx context.Context, remoteAddr string, body io.Reader) (b
 	}
 	who := acc.id
 	if !acc.holdsAny() {
-		return bindReply{}, http.StatusForbidden, errors.New(describe(who) + " holds no grant")
+		return bindReply{}, http.StatusForbidden, errors.New(acc.reason(Request{}))
 	}
 	if who.StableID != s.Device {
 		return bindReply{}, http.StatusForbidden, fmt.Errorf("statement names device %q, the caller is %q", s.Device, who.StableID)
@@ -335,6 +335,9 @@ func (p *Policy) Bind(ctx context.Context, client *http.Client, verifier netip.A
 		return netaddr.EndpointAddr{}, errors.New("irohtspolicy: bind reply: signed by another endpoint")
 	}
 	acc, err := p.judge(ctx, Peer{Endpoint: id, Side: iroh.SideClient, Addr: verifier})
+	if err == nil && !acc.known(Request{}) {
+		err = errors.New(acc.reason(Request{}))
+	}
 	if err != nil {
 		return netaddr.EndpointAddr{}, fmt.Errorf("irohtspolicy: bind: verifier: %w", err)
 	}
