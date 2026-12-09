@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/tailscale/hujson v0.0.0-20260727124030-b80ff77dac4f
 	github.com/tmc/go-iroh v0.6.0
-	github.com/tmc/go-iroh-experiments/irohtailnet v0.0.0-20261206070051-d7671c815aaa
+	github.com/tmc/go-iroh-experiments/irohtailnet v0.0.0-20261209103547-403ce60958de
 	tailscale.com v1.106.1
 )
 
