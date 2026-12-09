@@ -521,5 +521,23 @@ func init() {
 			Pkg:   ".",
 			Run:   "TestQualifiedNames",
 		},
+		mutant{
+			Name:  "B1-bind-verifier-unchecked",
+			Fault: "the caller binds to a verifier its required list refuses",
+			File:  "bind.go",
+			Old:   "\tif err == nil && !acc.known(Request{}) {\n",
+			New:   "\tif false && err == nil && !acc.known(Request{}) {\n",
+			Pkg:   ".",
+			Run:   "TestBindAllowlist",
+		},
+		mutant{
+			Name:  "B2-bind-caller-unchecked",
+			Fault: "the verifier binds a caller its required list refuses",
+			File:  "bind.go",
+			Old:   "\tif !acc.holdsAny() {\n\t\treturn bindReply{}, http.StatusForbidden",
+			New:   "\tif false && !acc.holdsAny() {\n\t\treturn bindReply{}, http.StatusForbidden",
+			Pkg:   ".",
+			Run:   "TestBindAllowlist",
+		},
 	)
 }

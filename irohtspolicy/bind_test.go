@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -255,4 +256,51 @@ func TestBindHandler(t *testing.T) {
 
 func irohtailnetIdentity(stable string) irohtailnet.Identity {
 	return irohtailnet.Identity{Login: "alice@example.com", StableID: stable}
+}
+
+// roundTrip serves a request with h, as if it came from remoteAddr.
+type roundTrip struct {
+	h          http.Handler
+	remoteAddr string
+}
+
+func (rt roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	r.RemoteAddr = rt.remoteAddr
+	w := httptest.NewRecorder()
+	rt.h.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+// The -allow list (SetAllowlist) holds on both sides of a binding, as it
+// did before the combiner: the verifier refuses an unlisted caller, and
+// the caller refuses an unlisted verifier.
+func TestBindAllowlist(t *testing.T) {
+	ctx := context.Background()
+	verifierAddr := netip.MustParseAddrPort(svc)
+	for _, tt := range []struct {
+		name                string
+		callerList, verList irohtailnet.Allowlist
+		want                bool
+	}{
+		{"both listed", irohtailnet.Allowlist{"tag:iroh-svc"}, irohtailnet.Allowlist{"alice@example.com"}, true},
+		{"no lists", nil, nil, true},
+		{"caller unlisted at verifier", irohtailnet.Allowlist{"tag:iroh-svc"}, irohtailnet.Allowlist{"bob@example.com"}, false},
+		{"verifier unlisted at caller", irohtailnet.Allowlist{"bob@example.com"}, irohtailnet.Allowlist{"alice@example.com"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			verifier := &Policy{WhoIs: testWhoIs(), Cap: testCap, Binder: &Binder{Key: newKey(t), Device: "n-server"}, Logf: t.Logf}
+			caller := &Policy{WhoIs: testWhoIs(), Cap: testCap, Binder: &Binder{Key: newKey(t), Device: aliceDevice}, Logf: t.Logf}
+			if tt.verList != nil {
+				verifier.SetAllowlist(tt.verList)
+			}
+			if tt.callerList != nil {
+				caller.SetAllowlist(tt.callerList)
+			}
+			client := &http.Client{Transport: roundTrip{verifier.BindHandler(), alice}}
+			_, err := caller.Bind(ctx, client, verifierAddr, verifier.Binder.self())
+			if (err == nil) != tt.want {
+				t.Fatalf("Bind = %v, want ok %v", err, tt.want)
+			}
+		})
+	}
 }
