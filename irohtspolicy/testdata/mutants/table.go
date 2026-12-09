@@ -106,5 +106,23 @@ func init() {
 			Pkg:   ".",
 			Run:   "TestRecheckStopping",
 		},
+		mutant{
+			Name:  "X5-blobs-open",
+			Fault: "the blob store opens for any connection",
+			File:  "adapters.go",
+			Old:   "\tif !Allowed(ctx, OpBlobsGet, \"\") {\n\t\treturn nil, ErrNotAllowed\n\t}\n",
+			New:   "",
+			Pkg:   ".",
+			Run:   "TestBlobStoreOverTailnet",
+		},
+		mutant{
+			Name:  "X6-irpc-open",
+			Fault: "the irpc wrapper runs every request",
+			File:  "adapters.go",
+			Old:   "\t\tif !Allowed(ctx, op(req), \"\") {\n\t\t\treturn ErrNotAllowed\n\t\t}\n",
+			New:   "",
+			Pkg:   ".",
+			Run:   "TestIRPCHandle",
+		},
 	)
 }
